@@ -4,10 +4,10 @@ import { Activity, ArrowDown, ArrowUp, Check, ChevronDown, Code2, Download, File
 type Message = { role: "user" | "assistant"; content: string; files?: string[]; image?: string; imageGenerating?: boolean };
 type Conversation = { id: string; title: string; model: string; updatedAt: number; messages: Message[] };
 type ContextFile = { name: string; content: string };
-type Settings = { endpoint: string; model: string; temperature: number; imageModel: string };
+type Settings = { endpoint: string; model: string; temperature: number };
 
 const presets = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"];
-const initialSettings: Settings = { endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", temperature: 0.7, imageModel: "openai/gpt-image-2.5-flare" };
+const initialSettings: Settings = { endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", temperature: 0.7 };
 const storage = { chats: "chatllm-chats-v1", settings: "chatllm-settings-v1" };
 const readJson = <T,>(key: string, fallback: T): T => { try { const value = localStorage.getItem(key); return value ? JSON.parse(value) as T : fallback; } catch { return fallback; } };
 const makeChat = (model: string): Conversation => ({ id: crypto.randomUUID(), title: "New chat", model, updatedAt: Date.now(), messages: [] });
@@ -22,10 +22,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [apiKey, setApiKey] = useState("");
-  const [imageApiKey, setImageApiKey] = useState("");
   const [keyReady, setKeyReady] = useState(false);
-  const [imageKeyReady, setImageKeyReady] = useState(false);
   const [keySecure, setKeySecure] = useState(true);
+  const [drawableVisible, setDrawableVisible] = useState(false);
   const [error, setError] = useState("");
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -38,17 +37,35 @@ export default function App() {
   const [savedImagePath, setSavedImagePath] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const drawableFrameRef = useRef<HTMLIFrameElement>(null);
+  const pendingDrawableId = useRef("");
   const current = chats.find(chat => chat.id === currentId);
   const ordered = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
 
   useEffect(() => { localStorage.setItem(storage.chats, JSON.stringify(chats.map(chat => ({ ...chat, messages: chat.messages.map(({ image, ...message }) => message) })))); }, [chats]);
   useEffect(() => { localStorage.setItem(storage.settings, JSON.stringify(settings)); }, [settings]);
-  useEffect(() => { window.chatllm.getKeys().then(result => { setKeyReady(result.chat); setImageKeyReady(result.image); setKeySecure(result.secureStorage); }); }, []);
+  useEffect(() => { window.chatllm.getKeys().then(result => { setKeyReady(result.chat); setKeySecure(result.secureStorage); }); }, []);
   useEffect(() => window.chatllm.onChunk((id, text) => {
     setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map((message, index) => index === chat.messages.length - 1 && message.role === "assistant" ? { ...message, content: message.content + text } : message), updatedAt: Date.now() } : chat));
   }), []);
-  useEffect(() => window.chatllm.onImageBrief((id, text) => setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(message => message.imageGenerating ? { ...message, content: `Image brief: ${text}\n\nSending it to ${settings.imageModel}…` } : message) } : chat))), [settings.imageModel]);
-  useEffect(() => window.chatllm.onImageResult((id, base64) => setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(message => message.imageGenerating ? { ...message, content: "Image created. Save it to your device whenever you’re ready.", image: `data:image/png;base64,${base64}`, imageGenerating: false } : message) } : chat))), []);
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (event.source !== drawableFrameRef.current?.contentWindow || !event.data || typeof event.data !== "object") return;
+      const data = event.data as { type?: string; dataUrl?: string; message?: string };
+      const id = pendingDrawableId.current;
+      if (!id) return;
+      if (data.type === "chatllm:drawable:result" && typeof data.dataUrl === "string") {
+        setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(message => message.imageGenerating ? { ...message, content: "Drawable finished the drawing. Save the image to your device whenever you’re ready.", image: data.dataUrl, imageGenerating: false } : message) } : chat));
+        pendingDrawableId.current = ""; setStreamingId(""); setDrawableVisible(false);
+      } else if (data.type === "chatllm:drawable:error") {
+        const message = typeof data.message === "string" ? data.message : "Drawable could not finish this image.";
+        setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(m => m.imageGenerating ? { ...m, content: `Drawable failed: ${message}`, imageGenerating: false } : m) } : chat));
+        setError(message); pendingDrawableId.current = ""; setStreamingId(""); setDrawableVisible(false);
+      }
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, []);
   useEffect(() => { if (!scrolled) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [current?.messages, scrolled]);
   useEffect(() => { localStorage.setItem("chatllm-projects-v1", JSON.stringify(projects)); }, [projects]);
   useEffect(() => { localStorage.setItem("chatllm-library-v1", JSON.stringify(library)); }, [library]);
@@ -67,7 +84,6 @@ export default function App() {
     const context = files.length ? `\n\n--- Attached context ---\n${files.map(file => `### ${file.name}\n${file.content}`).join("\n\n")}\n--- End context ---` : "";
     const userMessage: Message = { role: "user", content: prompt, files: files.map(file => file.name) };
     const wantsImage = /\b(draw|paint|illustrate)\b/i.test(prompt) || (/\b(generate|create|make|design|want|need)\b.{0,40}\b(image|picture|illustration|artwork|portrait|landscape|logo|poster|wallpaper|drawing|photo|icon)\b/i.test(prompt));
-    if (wantsImage && !imageKeyReady) { setSettingsOpen(true); setError("Add a Pollinations API key in Settings to create images with Drawable."); return; }
     const systemMessage = mode === "dev" ? { role: "system", content: "You are Dev AI, a careful coding assistant. Help with software design, code, debugging, and code review. Explain proposed changes and ask before destructive actions. You can use only files explicitly attached by the user; do not claim to edit or run code." } : null;
     const nextMessages = [...chat.messages, userMessage, { role: "assistant" as const, content: wantsImage ? "Preparing an image brief…" : "", ...(wantsImage ? { imageGenerating: true } : {}) }];
     patchChat(id, { model: settings.model, messages: nextMessages, title: chat.messages.length ? chat.title : prompt.slice(0, 44), updatedAt: Date.now() });
@@ -75,7 +91,14 @@ export default function App() {
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     try {
       if (wantsImage) {
-        await window.chatllm.generateImage({ id, prompt: `${prompt}${context}`, baseUrl: settings.endpoint, textModel: settings.model, imageModel: settings.imageModel });
+        setDrawableVisible(true);
+        const prepared = await window.chatllm.prepareImagePrompt({ prompt: `${prompt}${context}`, baseUrl: settings.endpoint, textModel: settings.model });
+        const frame = drawableFrameRef.current;
+        if (!frame?.contentWindow) throw new Error("Drawable is not ready yet. Please try again.");
+        pendingDrawableId.current = id;
+        frame.contentWindow.postMessage({ type: "chatllm:drawable:create", prompt: prepared.prompt, id }, "*");
+        setChats(previous => previous.map(item => item.id === id ? { ...item, messages: item.messages.map(m => m.imageGenerating ? { ...m, content: `Gemini prepared the prompt. Drawable is creating and drawing it…\n\nPrompt: ${prepared.prompt}` } : m) } : item));
+        return;
       } else {
         const history = [...chat.messages, { role: "user" as const, content: `${prompt}${context}` }].map(message => ({ role: message.role, content: message.content }));
         await window.chatllm.send({ id, baseUrl: settings.endpoint, model: settings.model, messages: systemMessage ? [systemMessage, ...history] : history });
@@ -83,6 +106,8 @@ export default function App() {
       setChats(previous => previous.map(item => item.id === id ? { ...item, messages: item.messages.map((message, index) => index === item.messages.length - 1 && message.role === "assistant" && !message.content ? { ...message, content: "No text response received. Check that this model supports streaming chat completions." } : message) } : item));
     } catch (reason) {
       const errorText = reason instanceof Error ? reason.message : "Could not reach the model provider.";
+      pendingDrawableId.current = "";
+      setDrawableVisible(false);
       setError(errorText);
       setChats(previous => previous.map(item => {
         if (item.id !== id) return item;
@@ -91,7 +116,7 @@ export default function App() {
         if (last?.role === "assistant" && !last.content) return { ...item, messages: item.messages.slice(0, -1) };
         return item;
       }));
-    } finally { setStreamingId(""); }
+    } finally { if (!wantsImage || !pendingDrawableId.current) setStreamingId(""); }
   };
 
   const addProject = async () => {
@@ -127,6 +152,7 @@ export default function App() {
       <button className="profile" onClick={() => setSettingsOpen(true)}><div className="avatar">P</div><div className="profile-info"><strong>Local workspace</strong><span>{keyReady ? "Provider connected" : "Set up an API key"}</span></div><Settings2 size={16}/></button>
     </aside>
 
+    <iframe ref={drawableFrameRef} className={drawableVisible ? "drawable-active" : "drawable-worker"} title="Drawable image workflow" src="/drawable/index.html" aria-hidden={!drawableVisible} tabIndex={drawableVisible ? 0 : -1} />
     <main className="main-area">
       <header className="topbar">{!sidebarOpen && <button className="icon-button" onClick={() => setSidebarOpen(true)}><Menu size={18}/></button>}<div className="top-title"><span>{current?.title ?? "AI workspace"}</span><ChevronDown size={14}/></div><div className="mode-switch"><button className={mode === "chat" ? "chosen" : ""} onClick={() => setMode("chat")}><MessageSquare size={13}/>ChatLLM</button><button className={mode === "dev" ? "chosen" : ""} onClick={() => setMode("dev")}><Code2 size={13}/>Dev AI</button></div><div className="top-actions"><span className="privacy-pill"><span/>Private by default</span><button className="icon-button" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings2 size={17}/></button></div></header>
       <section className="conversation" onScroll={event => { const el = event.currentTarget; setScrolled(el.scrollHeight - el.scrollTop - el.clientHeight > 100); }}>
@@ -149,6 +175,6 @@ export default function App() {
       </div>
     </main>
 
-    {settingsOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}><section className="settings-modal"><header><div><div className="settings-icon"><Settings2 size={17}/></div><div><h2>Model settings</h2><p>Connect your chat model and image generator</p></div></div><button className="icon-button" onClick={() => setSettingsOpen(false)}><X size={18}/></button></header><div className="settings-content"><div className="settings-section-title">CHAT PROVIDER</div><label className="field-label">API endpoint <span>OpenAI-compatible</span></label><div className="input-with-icon"><Globe2 size={15}/><input value={settings.endpoint} onChange={event => setSettings(previous => ({ ...previous, endpoint: event.target.value }))} placeholder="https://generativelanguage.googleapis.com/v1beta/openai"/></div><p className="field-help">Gemini OpenAI-compatible endpoint is prefilled.</p><label className="field-label key-label">Gemini API key <span>{keyReady ? <><Check size={12}/> saved locally</> : "encrypted on this device"}</span></label><input className="settings-input" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="Paste your Gemini API key" autoComplete="new-password"/><p className="field-help">Open the gear → Settings and paste your Gemini key here. It is stored using your operating system’s secure storage.</p>{!keySecure && <div className="security-note">Secure storage is unavailable. The app will not save keys on this device.</div>}<label className="field-label">Chat model name</label><input className="settings-input" value={settings.model} list="model-presets" onChange={event => setSettings(previous => ({ ...previous, model: event.target.value }))} placeholder="Exact model ID from your provider"/><datalist id="model-presets">{presets.map(model => <option key={model} value={model}/>)}</datalist><p className="field-help">Default: gemini-2.5-flash. Match the model ID and endpoint to your provider’s docs.</p><div className="settings-section-title model-heading">IMAGE GENERATION</div><label className="field-label key-label">Drawable image API key (Pollinations) <span>{imageKeyReady ? <><Check size={12}/> saved locally</> : "separate key"}</span></label><input className="settings-input" type="password" value={imageApiKey} onChange={event => setImageApiKey(event.target.value)} placeholder="Paste a Pollinations API key" autoComplete="new-password"/><p className="field-help">Drawable uses Pollinations image generation. Create a key at enter.pollinations.ai; requests use your Pollinations balance and may incur usage charges.</p><label className="field-label">Image model</label><input className="settings-input" value={settings.imageModel} onChange={event => setSettings(previous => ({ ...previous, imageModel: event.target.value }))} placeholder="openai/gpt-image-2.5-flare"/><label className="field-label temperature-label">Temperature <span>{settings.temperature.toFixed(1)}</span></label><input className="range-input" type="range" min="0" max="1.5" step="0.1" value={settings.temperature} onChange={event => setSettings(previous => ({ ...previous, temperature: Number(event.target.value) }))}/><div className="settings-section-title data-heading">YOUR DATA</div><div className="data-row"><ShieldCheck size={16}/><div><strong>Private by default</strong><span>Chats and library items stay on this device.</span></div></div><button className="clear-data" onClick={() => { if (confirm("Delete all local conversations from this device? This cannot be undone.")) { setChats([]); setCurrentId(""); } }}><Trash2 size={15}/>Clear all conversations</button></div><footer><button className="secondary-button" onClick={() => setSettingsOpen(false)}>Close</button><button className="primary-button" onClick={async () => { try { if (apiKey.trim()) await window.chatllm.setKey("chat", apiKey.trim()); if (imageApiKey.trim()) await window.chatllm.setKey("image", imageApiKey.trim()); setKeyReady(Boolean(apiKey.trim()) || keyReady); setImageKeyReady(Boolean(imageApiKey.trim()) || imageKeyReady); setApiKey(""); setImageApiKey(""); setSettingsOpen(false); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save API key."); } }}>Save settings</button></footer></section></div>}
+    {settingsOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}><section className="settings-modal"><header><div><div className="settings-icon"><Settings2 size={17}/></div><div><h2>Model settings</h2><p>Connect Gemini; images are drawn by the included Drawable app</p></div></div><button className="icon-button" onClick={() => setSettingsOpen(false)}><X size={18}/></button></header><div className="settings-content"><div className="settings-section-title">CHAT PROVIDER</div><label className="field-label">API endpoint <span>OpenAI-compatible</span></label><div className="input-with-icon"><Globe2 size={15}/><input value={settings.endpoint} onChange={event => setSettings(previous => ({ ...previous, endpoint: event.target.value }))} placeholder="https://generativelanguage.googleapis.com/v1beta/openai"/></div><p className="field-help">Gemini OpenAI-compatible endpoint is prefilled.</p><label className="field-label key-label">Gemini API key <span>{keyReady ? <><Check size={12}/> saved locally</> : "encrypted on this device"}</span></label><input className="settings-input" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="Paste your Gemini API key" autoComplete="new-password"/><p className="field-help">Your key is encrypted with this device’s operating-system secure storage. Gemini API usage and any charges depend on your Google AI Studio account tier and usage.</p>{!keySecure && <div className="security-note">Secure storage is unavailable. The app will not save keys on this device.</div>}<label className="field-label">Chat model name</label><input className="settings-input" value={settings.model} list="model-presets" onChange={event => setSettings(previous => ({ ...previous, model: event.target.value }))} placeholder="Exact model ID from your provider"/><datalist id="model-presets">{presets.map(model => <option key={model} value={model}/>)}</datalist><p className="field-help">Default: gemini-2.5-flash. Gemini prepares image prompts; the included Drawable app handles image generation and its drawing workflow without a separate image key.</p><label className="field-label temperature-label">Temperature <span>{settings.temperature.toFixed(1)}</span></label><input className="range-input" type="range" min="0" max="1.5" step="0.1" value={settings.temperature} onChange={event => setSettings(previous => ({ ...previous, temperature: Number(event.target.value) }))}/><div className="settings-section-title data-heading">YOUR DATA</div><div className="data-row"><ShieldCheck size={16}/><div><strong>Private by default</strong><span>Chats and library items stay on this device.</span></div></div><button className="clear-data" onClick={() => { if (confirm("Delete all local conversations from this device? This cannot be undone.")) { setChats([]); setCurrentId(""); } }}><Trash2 size={15}/>Clear all conversations</button></div><footer><button className="secondary-button" onClick={() => setSettingsOpen(false)}>Close</button><button className="primary-button" onClick={async () => { try { if (apiKey.trim()) await window.chatllm.setKey(apiKey.trim()); setKeyReady(Boolean(apiKey.trim()) || keyReady); setApiKey(""); setSettingsOpen(false); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save API key."); } }}>Save settings</button></footer></section></div>}
   </div>;
 }

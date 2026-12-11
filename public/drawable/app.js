@@ -628,10 +628,10 @@ async function start(force = false) {
     if (rec) { for (let i = 0; i < 24; i++) { vctx.drawImage(paper, 0, 0); await tick(40); } }   // hold the finished picture
     setBar(abort ? 0 : 1);
     setStatus(abort ? 'Stopped. You can save what was drawn.' : 'Done! Your drawing is ready.');
-  } catch (e) { console.error(e); setStatus(friendly(e)); }
+  } catch (e) { console.error(e); setStatus(friendly(e)); parent.postMessage({ type: 'chatllm:drawable:error', message: friendly(e) }, '*'); }
   finally {
     if (rec) { const b = await stopRecording(rec); if (b && b.size) { lastVideoBlob = b; lastVideoExt = /mp4/.test(b.type) ? 'mp4' : 'webm'; $('saveVid').hidden = false; } }
-    if (drew) { await new Promise(r => paper.toBlob(b => { lastImageBlob = b; r(); }, 'image/png')); $('saves').hidden = false; }
+    if (drew) { await new Promise(r => paper.toBlob(b => { lastImageBlob = b; r(); }, 'image/png')); $('saves').hidden = false; if (!abort && lastImageBlob) { const reader = new FileReader(); reader.onload = () => parent.postMessage({ type: 'chatllm:drawable:result', dataUrl: reader.result }, '*'); reader.readAsDataURL(lastImageBlob); } }
     running = false; setBusy(false);
   }
 }
@@ -639,6 +639,11 @@ $('start').addEventListener('click', () => start());
 $('renew').addEventListener('click', () => start(true));
 $('prompt').addEventListener('input', refreshStart);
 $('prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !running) { e.preventDefault(); start(); } });
+window.addEventListener('message', e => {
+  if (e.source !== parent || !e.data || e.data.type !== 'chatllm:drawable:create' || typeof e.data.prompt !== 'string') return;
+  const text = e.data.prompt.trim().slice(0, 200); if (!text || running) return;
+  $('prompt').value = text; refreshStart(); start(true);
+});
 $('skip').addEventListener('click', () => { skipFlag = true; });
 $('stop').addEventListener('click', () => { abort = true; if (genCtl) genCtl.abort(); });
 window.__app = { get plan() { return currentPlan; }, get video() { return lastVideoBlob; }, get image() { return lastImageBlob; } };

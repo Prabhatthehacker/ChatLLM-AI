@@ -33,8 +33,8 @@ app.whenReady().then(() => {
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 
-ipcMain.handle("settings:get-keys", async () => ({ chat: Boolean(await decryptKey("chat")), image: Boolean(await decryptKey("image")), secureStorage: safeStorage.isEncryptionAvailable() }));
-ipcMain.handle("settings:set-key", async (_event, kind: "chat" | "image", key: string) => saveKey(kind, key));
+ipcMain.handle("settings:get-keys", async () => ({ chat: Boolean(await decryptKey("chat")), secureStorage: safeStorage.isEncryptionAvailable() }));
+ipcMain.handle("settings:set-key", async (_event, key: string) => saveKey("chat", key));
 ipcMain.handle("files:pick", async () => {
   const result = await dialog.showOpenDialog({ properties: ["openFile", "multiSelections"], filters: [{ name: "Text and code", extensions: ["txt", "md", "json", "ts", "tsx", "js", "jsx", "py", "html", "css", "yml", "yaml", "toml", "rs", "go", "java", "c", "cpp", "h", "sh"] }] });
   if (result.canceled) return [];
@@ -81,35 +81,22 @@ ipcMain.handle("chat:send", async (event, request: { id: string; baseUrl: string
   } finally { controllers.delete(request.id); }
 });
 
-ipcMain.handle("image:generate", async (event, request: { id: string; prompt: string; baseUrl: string; textModel: string; imageModel: string }) => {
+ipcMain.handle("image:prepare", async (_event, request: { prompt: string; baseUrl: string; textModel: string }) => {
   const chatKey = await decryptKey("chat");
-  const imageKey = await decryptKey("image");
-  if (!chatKey) throw new Error("Add your GPT Astra key under Settings → Chat model API key first.");
-  if (!imageKey) throw new Error("Add a Pollinations API key under Settings → Drawable image API key.");
+  if (!chatKey) throw new Error("Add your Gemini API key in Settings before creating an image.");
   const baseUrl = request.baseUrl.trim().replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(baseUrl)) throw new Error("Chat API endpoint must start with http:// or https://.");
   const briefResponse = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${chatKey}` },
     body: JSON.stringify({ model: request.textModel, temperature: 0.4, messages: [
-      { role: "system", content: "Turn the user's request into a vivid, concise image-generation prompt. Describe only the requested image. Preserve the subject, mood, style, composition, and any text the user asked to include. Do not add commentary or explanations." },
+      { role: "system", content: "Turn the user's request into a vivid, concise image-generation prompt for Drawable. Describe only the requested image. Preserve the subject, mood, style, composition, and any text requested. Do not add commentary or explanations." },
       { role: "user", content: request.prompt }
     ] })
   });
-  if (!briefResponse.ok) throw new Error(`Could not prepare the image brief (${briefResponse.status}): ${(await briefResponse.text()).slice(0, 600)}`);
+  if (!briefResponse.ok) throw new Error(`Could not prepare the image prompt (${briefResponse.status}): ${(await briefResponse.text()).slice(0, 600)}`);
   const brief = (await briefResponse.json() as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content?.trim();
-  if (!brief) throw new Error("The chat model returned an empty image brief.");
-  event.sender.send("image:brief", request.id, brief);
-  const imageUrl = new URL(`https://gen.pollinations.ai/image/${encodeURIComponent(brief)}`);
-  imageUrl.searchParams.set("model", request.imageModel || "openai/gpt-image-2.5-flare");
-  imageUrl.searchParams.set("width", "1024"); imageUrl.searchParams.set("height", "1024");
-  imageUrl.searchParams.set("safe", "true"); imageUrl.searchParams.set("nologo", "true");
-  const imageResponse = await fetch(imageUrl, { headers: { Authorization: `Bearer ${imageKey}` } });
-  if (!imageResponse.ok) throw new Error(`Image API error ${imageResponse.status}: ${(await imageResponse.text()).slice(0, 700)}`);
-  const mime = imageResponse.headers.get("content-type") || "image/png";
-  if (!mime.startsWith("image/")) throw new Error("The image provider returned an invalid image response.");
-  const image = Buffer.from(await imageResponse.arrayBuffer()).toString("base64");
-  event.sender.send("image:result", request.id, image);
-  return { ok: true };
+  if (!brief) throw new Error("Gemini returned an empty image prompt.");
+  return { ok: true, prompt: brief };
 });
 
 ipcMain.handle("image:save", async (_event, dataUrl: string) => {
