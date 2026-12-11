@@ -2,7 +2,8 @@
   "name": "chatllm-ai-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "A private, multi-model AI desktop workspace for chat and coding.",
+  "description": "A private, multi-model AI workspace for chat and coding.",
+  "author": { "name": "Prabhatthehacker", "email": "272721023+Prabhatthehacker@users.noreply.github.com" },
   "main": "dist-electron/main.mjs",
   "type": "module",
   "scripts": {
@@ -39,6 +40,6 @@
     "files": ["dist/**/*", "dist-electron/**/*", "package.json"],
     "mac": { "target": ["dmg", "zip"] },
     "win": { "target": ["nsis", "portable"] },
-    "linux": { "target": ["AppImage", "deb"] }
+    "linux": { "target": ["AppImage", "deb"], "maintainer": "Prabhatthehacker <272721023+Prabhatthehacker@users.noreply.github.com>", "category": "Utility" }
   }
 }
