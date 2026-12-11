@@ -29,7 +29,7 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm run build:app
-      - run: npx electron-builder ${{ matrix.target }}
+      - run: npx electron-builder ${{ matrix.target }} --publish never
 
 # Deliberately build-only: this workflow does not publish or upload the app.
 # For downloadable installers, run `npm install` then `npm run dist` locally;
