@@ -8,9 +8,11 @@
   "type": "module",
   "scripts": {
     "dev": "npm run build:electron && concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
-    "build": "npm run build:app && electron-builder",
+    "build": "npm run build:codex && npm run build:app && electron-builder",
     "build:app": "tsc --noEmit && npm run build:electron && vite build",
+    "build:codex": "node scripts/build-codex.mjs",
     "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --format=esm --outfile=dist-electron/main.mjs && esbuild electron/preload.ts --bundle --platform=node --external:electron --format=cjs --outfile=dist-electron/preload.cjs",
+    "test:devai": "node --experimental-strip-types --test electron/gemini-responses-proxy.test.ts",
     "dist": "npm run build",
     "preview": "vite preview --host 127.0.0.1"
   },
@@ -38,6 +40,13 @@
     "productName": "ChatLLM AI",
     "directories": { "output": "release" },
     "files": ["dist/**/*", "dist-electron/**/*", "package.json"],
+    "extraResources": [
+      { "from": "build-resources/codex", "to": "codex" },
+      { "from": "vendor/codex-main/LICENSE", "to": "licenses/codex/LICENSE" },
+      { "from": "vendor/codex-main/NOTICE", "to": "licenses/codex/NOTICE" },
+      { "from": "vendor/codex-main/docs/license.md", "to": "licenses/codex/license.md" },
+      { "from": "vendor/codex-main/third_party", "to": "licenses/codex/third_party" }
+    ],
     "mac": { "target": ["dmg", "zip"] },
     "win": { "target": ["nsis", "portable"] },
     "linux": { "target": ["AppImage", "deb"], "maintainer": "Prabhatthehacker <272721023+Prabhatthehacker@users.noreply.github.com>", "category": "Utility" }

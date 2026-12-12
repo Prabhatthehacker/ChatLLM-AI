@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +29,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/codex-main/codex-rs -> vendor/codex-main/codex-rs/target
       - run: npm ci --no-audit --no-fund
+      - run: npm run build:codex
       - run: npm run build:app
       - run: npx electron-builder ${{ matrix.target }} --publish never
 

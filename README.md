@@ -1,6 +1,6 @@
 # ChatLLM AI
 
-A local-first desktop starter with two instant modes: **ChatLLM** for everyday chat and **Dev AI** for coding help and reviews. It is an original app built with Electron, React, and TypeScript, inspired by public workflows in Codex and Claude Code.
+A local-first desktop app with **ChatLLM** for everyday chat and **Dev AI** for coding work. The existing Electron/React interface is preserved; Dev AI runs the Codex CLI built from the user-supplied Apache-2.0 source in `vendor/codex-main`.
 
 ## What is included
 
@@ -9,9 +9,11 @@ A local-first desktop starter with two instant modes: **ChatLLM** for everyday c
 - A one-click ChatLLM / Dev AI mode switch.
 - Local conversation history, prompt Library, selected-file context, and a Code review prompt flow.
 - An image flow that asks Gemini to clarify the prompt, submits it to the included Drawable app, and returns Drawable’s completed drawing to the chat for saving.
+- Codex-backed Dev AI with a user-selected project folder, read-only default, and a separate opt-in switch for workspace edits/commands.
 - Projects, a sidebar customizer, and an MCP/Plugins setup screen.
 - Encrypted local API-key storage using Electron `safeStorage`.
-- A build-only GitHub Actions workflow for Windows, macOS, and Linux. It does not publish or upload installers.
+- A local loopback adapter translating Codex Responses requests to Gemini’s OpenAI-compatible Chat Completions endpoint, using the existing Gemini API key.
+- A build-only GitHub Actions workflow that compiles Codex and packages Windows, macOS, and Linux installers. It does not publish or upload installers.
 
 ## API keys
 
@@ -30,25 +32,28 @@ Drawable’s own source retains its image creation, animated outline, coloring, 
 
 ## Desktop build
 
-Requirements: Node.js 22 or newer and npm.
+Requirements: Node.js 22 or newer, npm, and the stable Rust toolchain with Cargo.
 
 ```bash
 npm install
 npm run dist
 ```
 
-Installers are written to `release/`. To build only the application assets, use `npm run build:app`. `npm run dev` starts the development app on your machine.
+`npm run dist` first builds the Codex CLI from `vendor/codex-main/codex-rs`, then builds and packages the Electron app. Installers are written to `release/`. Use `npm run test:devai` for the local protocol-adapter tests and `npm run build:app` to build only the application assets. `npm run dev` starts the development app on your machine; Codex must be built first for Dev AI to run.
 
 The GitHub Actions workflow builds installers only when manually dispatched or when a `v*` tag is pushed. It has no release or artifact upload step. Nothing is uploaded by this local project workflow.
 
 ## Current limits
 
-- The Gemini OpenAI-compatible endpoint supports this app's `/chat/completions` requests; available API features can differ from Google's native Gemini API.
+- Dev AI's Gemini adapter currently translates text and function-tool calls; Codex Responses features outside that supported surface are not guaranteed to work. The bridge uses the configured Google Gemini endpoint, binds only to loopback, and passes a short-lived local token to Codex. The Gemini key stays in Electron `safeStorage` and is used only by the main process.
+- Dev AI can access only the project folder selected for the current app session. It starts read-only. Enabling the edit/command toggle allows Codex to change files and run commands inside that folder; network access is disabled. Review changes in your own tools. Clear conversations also deletes this app's Codex sessions.
+- Upstream Codex documents Windows use through WSL2. The workflow builds a native Windows binary, but Windows agent behavior still needs validation in a Windows/WSL2 environment before it can be called fully supported.
+- The Gemini adapter was validated with local mocked responses in this environment; no user's Gemini key is available here, so a live Gemini end-to-end call has not been tested.
 - The MCP screen stores server labels/URLs locally as a design scaffold. MCP tool discovery, authentication, and per-tool approval are not enabled yet.
-- Projects attach only the specific text/code files you choose. Dev AI can review their contents, but this starter does not edit files or run shell commands.
+- Projects also retain the existing selected-file context workflow for ordinary chat and code review.
 - `Drawable.exe` is not launched or reverse-engineered. ChatLLM embeds the included source under `public/drawable` and connects to its own image-generation and drawing flow. The actual image-generation implementation and its internet availability are determined by that included Drawable source.
 - Image previews are not embedded in local conversation storage to avoid filling browser storage. Save the PNG if you want to keep it across app restarts.
 
 ## Attribution and design
 
-This project does not include OpenAI Codex or Anthropic Claude Code source. It follows product patterns described in their public documentation and uses a separate name and implementation.
+The supplied Codex source is included at `vendor/codex-main`; its Apache-2.0 `LICENSE`, `NOTICE`, license guidance, and `third_party` materials are retained in the source tree and packaged under the installer's `resources/licenses/codex/` directory. The product is named ChatLLM AI, not Codex.
