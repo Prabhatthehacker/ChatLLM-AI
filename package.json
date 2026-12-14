@@ -1,22 +1,21 @@
 {
-  "name": "chatllm-ai-desktop",
-  "version": "0.1.0",
+  "name": "dev-ai-desktop",
+  "version": "0.2.0",
   "private": true,
-  "description": "A private, multi-model AI workspace for chat and coding.",
+  "description": "A Windows desktop AI workspace with Gemini chat, local coding, and Drawable images.",
   "author": { "name": "Prabhatthehacker", "email": "272721023+Prabhatthehacker@users.noreply.github.com" },
-  "main": "dist-electron/main.mjs",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
-    "dev": "npm run build:electron && concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
-    "build": "npm run build:codex && npm run build:app && electron-builder",
-    "build:app": "tsc --noEmit && npm run build:electron && vite build",
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "build:app": "tsc --noEmit && vite build",
     "build:codex": "node scripts/build-codex.mjs",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --format=esm --outfile=dist-electron/main.mjs && esbuild electron/preload.ts --bundle --platform=node --external:electron --format=cjs --outfile=dist-electron/preload.cjs",
-    "test:devai": "node --experimental-strip-types --test electron/gemini-responses-proxy.test.ts",
-    "dist": "npm run build",
+    "build:desktop": "npm run build:codex && npm run build:app && electron-builder --win nsis --publish never",
+    "dist:win": "npm run build:desktop",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -36,19 +35,25 @@
     "wait-on": "^8.0.1"
   },
   "build": {
-    "appId": "ai.chatllm.desktop",
-    "productName": "ChatLLM AI",
+    "appId": "com.prabhatthehacker.devai",
+    "productName": "Dev AI",
     "directories": { "output": "release" },
-    "files": ["dist/**/*", "dist-electron/**/*", "package.json"],
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "files": ["dist/**/*", "electron/**/*.cjs", "package.json"],
     "extraResources": [
       { "from": "build-resources/codex", "to": "codex" },
+      { "from": "build-resources/ollama", "to": "ollama" },
+      { "from": "build-resources/drawable", "to": "drawable" },
       { "from": "vendor/codex-main/LICENSE", "to": "licenses/codex/LICENSE" },
       { "from": "vendor/codex-main/NOTICE", "to": "licenses/codex/NOTICE" },
       { "from": "vendor/codex-main/docs/license.md", "to": "licenses/codex/license.md" },
-      { "from": "vendor/codex-main/third_party", "to": "licenses/codex/third_party" }
+      { "from": "vendor/codex-main/third_party", "to": "licenses/codex/third_party" },
+      { "from": "third_party/drawable/LICENSE", "to": "licenses/drawable/LICENSE" },
+      { "from": "build-resources/drawable/THIRD_PARTY_LICENSES.md", "to": "licenses/drawable/THIRD_PARTY_LICENSES.md" },
+      { "from": "build-resources/ollama/LICENSE", "to": "licenses/ollama/LICENSE" },
+      { "from": "build-resources/ollama/QWEN-LICENSE", "to": "licenses/models/Qwen-Qwen2.5-Coder/LICENSE" }
     ],
-    "mac": { "target": ["dmg", "zip"] },
-    "win": { "target": ["nsis", "portable"] },
-    "linux": { "target": ["AppImage", "deb"], "maintainer": "Prabhatthehacker <272721023+Prabhatthehacker@users.noreply.github.com>", "category": "Utility" }
+    "win": { "target": ["nsis"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true }
   }
 }

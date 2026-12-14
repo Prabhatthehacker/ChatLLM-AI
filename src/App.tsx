@@ -1,210 +1,232 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowDown, ArrowUp, Check, ChevronDown, Code2, Download, FileCode2, FilePlus2, Globe2, Menu, MessageSquare, MoreHorizontal, PanelLeftClose, Plus, Settings2, ShieldCheck, Sparkles, Square, Trash2, X, Image as ImageIcon, BookOpen, PlugZap, GitPullRequest, FolderOpen, SlidersHorizontal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Code2, Download, File, FileCode2, FilePlus2, Folder, FolderOpen, Image as ImageIcon, LoaderCircle, Menu, MessageSquare, Mic, MoreHorizontal, Plus, PlugZap, RefreshCw, Save, Settings2, ShieldCheck, Sparkles, Square, Terminal, Trash2, Volume2, X } from "lucide-react";
 
-type Message = { role: "user" | "assistant"; content: string; files?: string[]; image?: string; imageGenerating?: boolean };
-type Conversation = { id: string; title: string; model: string; updatedAt: number; messages: Message[]; devThreadId?: string };
-type ContextFile = { name: string; content: string };
-type DevWorkspace = { name: string; path: string };
-type Settings = { endpoint: string; model: string; temperature: number };
+type Mode = "Auto" | "Chat" | "Code" | "Image" | "Slides" | "Docs";
+type Message = { role: "user" | "assistant"; content: string; files?: string[]; imageId?: string; imageData?: string; taskId?: string; mode?: Mode; status?: string };
+type Conversation = { id: string; title: string; updatedAt: number; messages: Message[] };
+type LocalSettings = { gemini: { model: "gemini-2.5-flash-lite"; hasApiKey: boolean; apiKey?: string }; workspace: string; mcpServers: McpConfig[] };
+type FileEntry = { name: string; directory: boolean; path: string };
+type McpConfig = { name: string; command: string; args?: string[]; env?: Record<string, string>; [key: string]: unknown };
+type McpStatus = { name: string; connected?: boolean; status?: string; detail?: string; [key: string]: unknown };
+type Task = { id: string; clientTaskId?: string; conversationId?: string; kind?: "gemini" | "codex" | "drawable"; status?: string; state?: string; mode?: Mode; prompt?: string; progress?: string; detail?: string; output?: string; content?: string; error?: string; imageId?: string; events?: Array<{ time: number; text: string }>; [key: string]: unknown };
+type StoredMessage = Omit<Message, "imageData">;
+type SpeechRecorder = MediaRecorder;
 
-const presets = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"];
-const initialSettings: Settings = { endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", temperature: 0.7 };
-const storage = { chats: "chatllm-chats-v1", settings: "chatllm-settings-v1" };
-const readJson = <T,>(key: string, fallback: T): T => { try { const value = localStorage.getItem(key); return value ? JSON.parse(value) as T : fallback; } catch { return fallback; } };
-const makeChat = (model: string): Conversation => ({ id: crypto.randomUUID(), title: "New chat", model, updatedAt: Date.now(), messages: [] });
+const CHAT_STORAGE = "dev-ai-conversations-v1";
+const newConversation = (): Conversation => ({ id: crypto.randomUUID(), title: "New conversation", updatedAt: Date.now(), messages: [] });
+const readChats = (): Conversation[] => { try { return JSON.parse(localStorage.getItem(CHAT_STORAGE) || "[]") as Conversation[]; } catch { return []; } };
+const textFromTask = (task: Task): string => String(task.output ?? task.content ?? "");
+const isDone = (status?: string) => ["completed", "complete", "done", "success", "succeeded"].includes((status || "").toLowerCase());
+const isFailed = (status?: string) => ["failed", "error", "cancelled", "canceled"].includes((status || "").toLowerCase());
+const taskLabel = (task: Task) => task.progress || task.detail || task.status || task.state || "Working…";
 
 export default function App() {
-  const [settings, setSettings] = useState<Settings>(() => ({ ...initialSettings, ...readJson(storage.settings, initialSettings) }));
-  const [chats, setChats] = useState<Conversation[]>(() => readJson(storage.chats, []));
-  const [currentId, setCurrentId] = useState<string>(() => readJson<Conversation[]>(storage.chats, [])[0]?.id ?? "");
+  const [settings, setSettings] = useState<LocalSettings>({ gemini: { model: "gemini-2.5-flash-lite", hasApiKey: false }, workspace: "", mcpServers: [] });
+  const [chats, setChats] = useState<Conversation[]>(readChats);
+  const [currentId, setCurrentId] = useState(() => readChats()[0]?.id || "");
+  const [mode, setMode] = useState<Mode>("Auto");
   const [draft, setDraft] = useState("");
-  const [files, setFiles] = useState<ContextFile[]>([]);
-  const [streamingId, setStreamingId] = useState("");
-  const [streamingMode, setStreamingMode] = useState<"chat" | "dev">("chat");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [apiKey, setApiKey] = useState("");
-  const [keyReady, setKeyReady] = useState(false);
-  const [keySecure, setKeySecure] = useState(true);
-  const [drawableVisible, setDrawableVisible] = useState(false);
   const [error, setError] = useState("");
-  const [showModelMenu, setShowModelMenu] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
-  const [mode, setMode] = useState<"chat" | "dev">("chat");
-  const [activeView, setActiveView] = useState("chats");
-  const [sidebarItems, setSidebarItems] = useState<string[]>(() => readJson("chatllm-sidebar-v1", ["chats", "projects", "library", "review", "mcp", "images"]));
-  const [projects, setProjects] = useState<string[]>(() => readJson("chatllm-projects-v1", []));
-  const [library, setLibrary] = useState<string[]>(() => readJson("chatllm-library-v1", ["Explain this clearly", "Review this code for bugs", "Help me plan a project"]));
-  const [mcpServers, setMcpServers] = useState<string[]>(() => readJson("chatllm-mcp-servers-v1", []));
-  const [savedImagePath, setSavedImagePath] = useState("");
-  const [devWorkspace, setDevWorkspace] = useState<DevWorkspace | null>(null);
-  const [devWritable, setDevWritable] = useState(false);
-  const [devActivities, setDevActivities] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [serverDraft, setServerDraft] = useState<McpConfig>({ name: "", command: "", args: [] });
+  const [serverArgs, setServerArgs] = useState("");
+  const [serverEnv, setServerEnv] = useState("");
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskDrawer, setTaskDrawer] = useState(true);
+  const [localModel, setLocalModel] = useState<{ state: "missing" | "starting" | "downloading" | "ready" | "error"; model: string; progress: string; detail: string }>({ state: "missing", model: "Local coding model", progress: "", detail: "" });
+  const [mcpStatuses, setMcpStatuses] = useState<McpStatus[]>([]);
+  const [activeView, setActiveView] = useState<"chat" | "workspace" | "mcp">("chat");
+  const [files, setFiles] = useState<FileEntry[]>([]);
+  const [folder, setFolder] = useState("");
+  const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null);
+  const [fileContent, setFileContent] = useState("");
+  const [fileDirty, setFileDirty] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [savedArtifact, setSavedArtifact] = useState("");
+  const recorderRef = useRef<SpeechRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const drawableFrameRef = useRef<HTMLIFrameElement>(null);
-  const pendingDrawableId = useRef("");
   const current = chats.find(chat => chat.id === currentId);
-  const ordered = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
+  const orderedChats = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
+  const activeTasks = useMemo(() => tasks.filter(task => !isDone(task.status || task.state) && !isFailed(task.status || task.state)), [tasks]);
 
-  useEffect(() => { localStorage.setItem(storage.chats, JSON.stringify(chats.map(chat => ({ ...chat, messages: chat.messages.map(({ image, ...message }) => message) })))); }, [chats]);
-  useEffect(() => { localStorage.setItem(storage.settings, JSON.stringify(settings)); }, [settings]);
-  useEffect(() => { window.chatllm.getKeys().then(result => { setKeyReady(result.chat); setKeySecure(result.secureStorage); }); }, []);
-  useEffect(() => window.chatllm.onChunk((id, text) => {
-    setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map((message, index) => index === chat.messages.length - 1 && message.role === "assistant" ? { ...message, content: message.content + text } : message), updatedAt: Date.now() } : chat));
-  }), []);
-  useEffect(() => window.chatllm.onDevEvent(event => {
-    if (event.type === "thread" && event.value) setChats(previous => previous.map(chat => chat.id === event.id ? { ...chat, devThreadId: event.value } : chat));
-    if (event.type === "activity") setDevActivities(previous => ({ ...previous, [event.id]: event.value ?? "" }));
-    if (event.type === "text" && typeof event.value === "string" && event.value) {
-      const text = event.value;
-      setChats(previous => previous.map(chat => {
-        if (chat.id !== event.id) return chat;
-        const messages = [...chat.messages];
-        const last = messages.at(-1);
-        if (last?.role === "assistant") messages[messages.length - 1] = { ...last, content: last.content ? `${last.content}\n\n${text}` : text };
-        return { ...chat, messages, updatedAt: Date.now() };
-      }));
-    }
-    if (event.type === "error") { setError(event.value ?? "Dev AI encountered an error."); setStreamingId(""); }
-    if (event.type === "done") setStreamingId(value => value === event.id ? "" : value);
-  }), []);
+  useEffect(() => { localStorage.setItem(CHAT_STORAGE, JSON.stringify(chats.map(chat => ({ ...chat, messages: chat.messages.map(({ imageData: _imageData, ...message }) => message) })))); }, [chats]);
+  useEffect(() => { void window.devAI.getSettings().then(setSettings).catch(e => setError(`Settings unavailable: ${String(e)}`)); void window.devAI.getTasks().then(setTasks).catch(e => setError(`Could not load task history: ${String(e)}`)); void window.devAI.localModelStatus().then(setLocalModel).catch(e => setError(`Local model status unavailable: ${String(e)}`)); void window.devAI.getMcpStatus().then(setMcpStatuses).catch(e => setError(`MCP status unavailable: ${String(e)}`)); }, []);
+  useEffect(() => window.devAI.onTaskChanged(task => setTasks(previous => [...previous.filter(item => item.id !== task.id), task])), []);
+  useEffect(() => window.devAI.onLocalModelChanged(setLocalModel), []);
+useEffect(() => window.devAI.onMcpChanged(setMcpStatuses), []);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [current?.messages]);
   useEffect(() => {
-    const receive = (event: MessageEvent) => {
-      if (event.source !== drawableFrameRef.current?.contentWindow || !event.data || typeof event.data !== "object") return;
-      const data = event.data as { type?: string; dataUrl?: string; message?: string };
-      const id = pendingDrawableId.current;
-      if (!id) return;
-      if (data.type === "chatllm:drawable:result" && typeof data.dataUrl === "string") {
-        setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(message => message.imageGenerating ? { ...message, content: "Drawable finished the drawing. Save the image to your device whenever you’re ready.", image: data.dataUrl, imageGenerating: false } : message) } : chat));
-        pendingDrawableId.current = ""; setStreamingId(""); setDrawableVisible(false);
-      } else if (data.type === "chatllm:drawable:error") {
-        const message = typeof data.message === "string" ? data.message : "Drawable could not finish this image.";
-        setChats(previous => previous.map(chat => chat.id === id ? { ...chat, messages: chat.messages.map(m => m.imageGenerating ? { ...m, content: `Drawable failed: ${message}`, imageGenerating: false } : m) } : chat));
-        setError(message); pendingDrawableId.current = ""; setStreamingId(""); setDrawableVisible(false);
-      }
-    };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, []);
-  useEffect(() => { if (!scrolled) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [current?.messages, scrolled]);
-  useEffect(() => { localStorage.setItem("chatllm-projects-v1", JSON.stringify(projects)); }, [projects]);
-  useEffect(() => { localStorage.setItem("chatllm-library-v1", JSON.stringify(library)); }, [library]);
-  useEffect(() => { localStorage.setItem("chatllm-mcp-servers-v1", JSON.stringify(mcpServers)); }, [mcpServers]);
-  useEffect(() => { localStorage.setItem("chatllm-sidebar-v1", JSON.stringify(sidebarItems)); }, [sidebarItems]);
+    const related = tasks.filter(task => task.conversationId === currentId || current?.messages.some(message => message.taskId === task.id || message.taskId === task.clientTaskId));
+    if (!related.length || !currentId) return;
+    setChats(previous => previous.map(chat => {
+      if (chat.id !== currentId) return chat;
+      const messages = [...chat.messages];
+      related.forEach(task => {
+        const i = messages.findIndex(message => message.taskId === task.id || message.taskId === task.clientTaskId);
+        if (i < 0) return;
+        const content = textFromTask(task) || (task.error ? `Task failed: ${task.error}` : messages[i].content);
+        messages[i] = { ...messages[i], content, status: taskLabel(task), imageId: task.imageId || messages[i].imageId };
+      });
+      return { ...chat, messages, updatedAt: Date.now() };
+    }));
+  }, [tasks, currentId]);
+  useEffect(() => { if (settings.workspace && activeView === "workspace") void loadFiles(""); }, [settings.workspace, activeView]);
 
-  const createChat = () => { const next = makeChat(settings.model); setChats(previous => [next, ...previous]); setCurrentId(next.id); setDraft(""); setFiles([]); setError(""); setActiveView("chats"); };
-  const patchChat = (id: string, patch: Partial<Conversation>) => setChats(previous => previous.map(chat => chat.id === id ? { ...chat, ...patch } : chat));
-  const send = async () => {
-    const prompt = draft.trim();
-    if (!prompt || streamingId) return;
+  const loadFiles = async (path?: string) => {
+    setFileLoading(true); setError("");
+    try { const nextPath = path ?? ""; setFolder(nextPath); setFiles(await window.devAI.listFiles(nextPath || undefined)); }
+    catch (e) { setError(`Could not browse workspace: ${e instanceof Error ? e.message : String(e)}`); setFiles([]); }
+    finally { setFileLoading(false); }
+  };
+  const createChat = () => { const chat = newConversation(); setChats(previous => [chat, ...previous]); setCurrentId(chat.id); setActiveView("chat"); setDraft(""); setError(""); };
+  const patchMessage = (chatId: string, taskId: string, patch: Partial<Message>) => setChats(previous => previous.map(chat => chat.id === chatId ? { ...chat, messages: chat.messages.map(message => message.taskId === taskId ? { ...message, ...patch } : message), updatedAt: Date.now() } : chat));
+  const submit = async () => {
+    const prompt = draft.trim(); if (!prompt || busy) return;
     let chat = current;
-    if (!chat) { chat = makeChat(settings.model); setChats(previous => [chat!, ...previous]); setCurrentId(chat.id); }
-    if (!keyReady) { setSettingsOpen(true); setError("Add an API key to connect your model provider."); return; }
-    const id = chat.id;
-    const context = files.length ? `\n\n--- Attached context ---\n${files.map(file => `### ${file.name}\n${file.content}`).join("\n\n")}\n--- End context ---` : "";
-    const userMessage: Message = { role: "user", content: prompt, files: files.map(file => file.name) };
-    const wantsImage = /\b(draw|paint|illustrate)\b/i.test(prompt) || (/\b(generate|create|make|design|want|need)\b.{0,40}\b(image|picture|illustration|artwork|portrait|landscape|logo|poster|wallpaper|drawing|photo|icon)\b/i.test(prompt));
-    if (mode === "dev" && !wantsImage && !devWorkspace) { setError("Choose a project folder in Projects before using Codex Dev AI."); setActiveView("projects"); return; }
-    const nextMessages = [...chat.messages, userMessage, { role: "assistant" as const, content: wantsImage ? "Preparing an image brief…" : "", ...(wantsImage ? { imageGenerating: true } : {}) }];
-    patchChat(id, { model: mode === "dev" ? "gemini-2.5-flash" : settings.model, messages: nextMessages, title: chat.messages.length ? chat.title : prompt.slice(0, 44), updatedAt: Date.now() });
-    setDraft(""); setFiles([]); setError(""); setStreamingId(id); setStreamingMode(mode === "dev" && !wantsImage ? "dev" : "chat"); setScrolled(false);
+    if (!chat) { chat = newConversation(); setChats(previous => [chat!, ...previous]); setCurrentId(chat.id); }
+    if ((mode === "Chat" || mode === "Auto" || mode === "Slides" || mode === "Docs") && !settings.gemini.hasApiKey && mode !== "Auto") { setError("Add a Gemini API key in Settings before using cloud chat, Slides, Docs, or voice transcription."); setSettingsOpen(true); return; }
+    if (mode === "Code" && !settings.workspace) { setError("Choose a coding workspace first. Code tasks always use the local agent; they never fall back to cloud."); setActiveView("workspace"); return; }
+    const localChat = chat;
+    const clientTaskId = crypto.randomUUID();
+    const user: Message = { role: "user", content: prompt, mode };
+    const assistant: Message = { role: "assistant", content: "", taskId: clientTaskId, mode, status: "Submitting task…" };
+    setChats(previous => previous.map(item => item.id === localChat!.id ? { ...item, title: item.messages.length ? item.title : prompt.slice(0, 46), updatedAt: Date.now(), messages: [...item.messages, user, assistant] } : item));
+    setDraft(""); setBusy(true); setError(""); setSavedArtifact("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     try {
-      if (wantsImage) {
-        setDrawableVisible(true);
-        const prepared = await window.chatllm.prepareImagePrompt({ prompt: `${prompt}${context}`, baseUrl: settings.endpoint, textModel: settings.model });
-        const frame = drawableFrameRef.current;
-        if (!frame?.contentWindow) throw new Error("Drawable is not ready yet. Please try again.");
-        pendingDrawableId.current = id;
-        frame.contentWindow.postMessage({ type: "chatllm:drawable:create", prompt: prepared.prompt, id }, "*");
-        setChats(previous => previous.map(item => item.id === id ? { ...item, messages: item.messages.map(m => m.imageGenerating ? { ...m, content: `Gemini prepared the prompt. Drawable is creating and drawing it…\n\nPrompt: ${prepared.prompt}` } : m) } : item));
-        return;
-      } else if (mode === "dev") {
-        const earlierContext = !chat.devThreadId && chat.messages.length ? `Conversation so far:\n${chat.messages.map(message => `${message.role === "user" ? "User" : "Assistant"}: ${message.content}`).join("\n\n")}\n\n` : "";
-        await window.chatllm.runDev({ id, baseUrl: settings.endpoint, prompt: `${earlierContext}Current task:\n${prompt}${context}`, writable: devWritable, threadId: chat.devThreadId });
-      } else {
-        const history = [...chat.messages, { role: "user" as const, content: `${prompt}${context}` }].map(message => ({ role: message.role, content: message.content }));
-        await window.chatllm.send({ id, baseUrl: settings.endpoint, model: settings.model, messages: history });
-      }
-      setChats(previous => previous.map(item => item.id === id ? { ...item, messages: item.messages.map((message, index) => index === item.messages.length - 1 && message.role === "assistant" && !message.content ? { ...message, content: "No text response received. Check that this model supports streaming chat completions." } : message) } : item));
-    } catch (reason) {
-      const errorText = reason instanceof Error ? reason.message : "Could not reach the model provider.";
-      pendingDrawableId.current = "";
-      setDrawableVisible(false);
-      setError(errorText);
-      setChats(previous => previous.map(item => {
-        if (item.id !== id) return item;
-        const last = item.messages.at(-1);
-        if (last?.imageGenerating) return { ...item, messages: item.messages.map(message => message.imageGenerating ? { ...message, content: `Image request failed: ${errorText}`, imageGenerating: false } : message) };
-        if (last?.role === "assistant" && !last.content) return { ...item, messages: item.messages.slice(0, -1) };
-        return item;
-      }));
-    } finally { if (!wantsImage || !pendingDrawableId.current) setStreamingId(""); }
+      const taskId = await window.devAI.submitTask({ prompt, mode, clientTaskId, conversationId: localChat.id, messages: localChat.messages.map(m => ({ role: m.role, content: m.content })) });
+      patchMessage(localChat.id, clientTaskId, { taskId, status: "Queued" });
+      const snapshot = await window.devAI.getTasks(); setTasks(snapshot);
+      const returned = snapshot.find(task => task.id === taskId || task.clientTaskId === clientTaskId);
+      if (returned) patchMessage(localChat.id, taskId, { content: textFromTask(returned), status: taskLabel(returned), imageId: returned.imageId });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      patchMessage(localChat.id, clientTaskId, { content: `Task could not be started: ${detail}`, status: "Error" });
+      setError(`Task failed to start. No alternate model was used. ${detail}`);
+    } finally { setBusy(false); }
   };
-
-  const addProject = async () => {
-    const selected = await window.chatllm.pickFiles();
-    if (selected.length) { setProjects(previous => [...new Set([...previous, ...selected.map(file => file.name)])]); setFiles(selected); setActiveView("projects"); }
+  const cancel = async (task: Task) => { try { const ok = await window.devAI.cancelTask(task.id); if (!ok) setError("The task could not be cancelled."); } catch (e) { setError(`Cancel failed: ${String(e)}`); } };
+  const selectWorkspace = async () => {
+    try { const workspace = await window.devAI.chooseWorkspace(); if (!workspace) return; const next = await window.devAI.saveSettings({ workspace }); setSettings(next); setActiveView("workspace"); setFolder(""); }
+    catch (e) { setError(`Workspace selection failed: ${e instanceof Error ? e.message : String(e)}`); }
   };
-  const chooseWorkspace = async () => {
+  const openFile = async (entry: FileEntry) => {
+    if (entry.directory) { await loadFiles(entry.path); return; }
+    setFileLoading(true); setError("");
+    try { setSelectedFile(entry); setFileContent(await window.devAI.readFile(entry.path)); setFileDirty(false); }
+    catch (e) { setError(`Could not read ${entry.name}: ${e instanceof Error ? e.message : String(e)}`); }
+    finally { setFileLoading(false); }
+  };
+  const saveFile = async () => {
+    if (!selectedFile || !fileDirty) return;
+    if (!window.confirm(`Write changes to ${selectedFile.path}? This will modify the file on disk.`)) return;
+    try { const ok = await window.devAI.writeFile(selectedFile.path, fileContent); if (!ok) throw new Error("The main process did not confirm the write."); setFileDirty(false); setError(""); }
+    catch (e) { setError(`Write failed: ${e instanceof Error ? e.message : String(e)}`); }
+  };
+  const saveSettings = async () => {
+    setSavingSettings(true); setError("");
     try {
-      const selected = await window.chatllm.pickWorkspace();
-      if (selected) { setDevWorkspace(selected); setActiveView("chats"); setError(""); }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not select a project folder."); }
+      const patch: Partial<LocalSettings> = { mcpServers: settings.mcpServers };
+      if (apiKey.trim()) patch.gemini = { model: "gemini-2.5-flash-lite", hasApiKey: true, apiKey: apiKey.trim() };
+      const next = await window.devAI.saveSettings(patch);
+      setSettings(next); setApiKey(""); setSettingsOpen(false);
+    } catch (e) { setError(`Settings were not saved: ${e instanceof Error ? e.message : String(e)}`); }
+    finally { setSavingSettings(false); }
   };
-  const reviewFiles = async () => { const selected = await window.chatllm.pickFiles(); if (selected.length) { setFiles(selected); setDraft("Review these files for correctness, bugs, and security issues. List findings first, with file names and line numbers where possible."); setMode("dev"); setActiveView("chats"); } };
-  const addLibraryPrompt = () => { const title = window.prompt("Name this prompt"); if (title?.trim()) setLibrary(previous => [...previous, title.trim()]); };
-  const addMcpServer = () => { const server = window.prompt("MCP server name and URL (connection setup only; tool approvals are being built)"); if (server?.trim()) setMcpServers(previous => [...previous, server.trim()]); };
-  const saveImage = async (dataUrl: string) => { const result = await window.chatllm.saveImage(dataUrl); setSavedImagePath(result.path ?? ""); };
-
-  const attach = async () => {
-    try { const selected = await window.chatllm.pickFiles(); setFiles(previous => [...previous, ...selected.filter(file => !previous.some(old => old.name === file.name))]); setError(""); }
-    catch { setError("Could not read the selected files. Try a text or code file."); }
+  const addServer = async () => {
+    if (!serverDraft.name.trim() || !serverDraft.command.trim()) { setError("MCP server name and stdio command are required."); return; }
+    let env: Record<string, string> = {};
+    try { if (serverEnv.trim()) env = JSON.parse(serverEnv); if (!env || Array.isArray(env) || typeof env !== "object") throw new Error(); }
+    catch { setError("MCP environment variables must be a JSON object."); return; }
+    const config: McpConfig = { name: serverDraft.name.trim(), command: serverDraft.command.trim(), args: serverArgs.split(/\s+/).filter(Boolean), env };
+    try { const next = await window.devAI.saveSettings({ mcpServers: [...settings.mcpServers.filter(item => item.name !== config.name), config] }); setSettings(next); setServerDraft({ name: "", command: "", args: [] }); setServerArgs(""); setServerEnv(""); setError(""); }
+    catch (e) { setError(`Could not save MCP configuration: ${String(e)}`); }
   };
+  const connectServer = async (config: McpConfig) => { try { const result = await window.devAI.connectMcp(config.name); setMcpStatuses(previous => [...previous.filter(item => item.name !== result.name), result]); setError(""); } catch (e) { setError(`MCP connection failed: ${e instanceof Error ? e.message : String(e)}. Tool calls require explicit main-process approval.`); } };
+  const disconnectServer = async (name: string) => { try { if (!await window.devAI.disconnectMcp(name)) setError(`Could not disconnect ${name}.`); } catch (e) { setError(`Disconnect failed: ${String(e)}`); } };
+  const ensureModel = async () => { try { setLocalModel(await window.devAI.ensureLocalModel()); } catch (e) { setLocalModel(previous => ({ ...previous, state: "error", detail: e instanceof Error ? e.message : String(e) })); setError(`Local model setup failed: ${String(e)}. Coding will not be sent to cloud.`); } };
+  const recordVoice = async () => {
+    if (recording) { recorderRef.current?.stop(); return; }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error("This desktop environment does not support microphone recording.");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream); recorderRef.current = recorder; chunksRef.current = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunksRef.current.push(event.data); };
+      recorder.onerror = () => { setRecording(false); setError("Microphone recording failed. Check device permissions."); stream.getTracks().forEach(track => track.stop()); };
+      recorder.onstop = async () => {
+        setRecording(false); stream.getTracks().forEach(track => track.stop());
+        try {
+          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+          const audioBase64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1] || ""); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob); });
+          const result = await window.devAI.transcribeVoice({ mimeType: blob.type || "audio/webm", audioBase64 });
+          if (result.transcript?.trim()) setDraft(previous => `${previous}${previous ? " " : ""}${result.transcript.trim()}`);
+          else setError("Gemini returned an empty transcript.");
+        } catch (e) { setError(`Voice transcription failed. Gemini key, access, and billing apply: ${e instanceof Error ? e.message : String(e)}`); }
+      };
+      recorder.start(); setRecording(true); setError("");
+    } catch (e) { setError(`Microphone unavailable or permission denied: ${e instanceof Error ? e.message : String(e)}`); }
+  };
+  const speak = (content: string) => { if (!("speechSynthesis" in window)) { setError("Speech synthesis is unavailable in this environment."); return; } window.speechSynthesis.cancel(); const utterance = new SpeechSynthesisUtterance(content); window.speechSynthesis.speak(utterance); };
+  const saveArtifact = async (message: Message) => { try { const name = `${(current?.title || "dev-ai-artifact").replace(/[^a-z0-9-_ ]/gi, "").slice(0, 48)}.md`; const path = await window.devAI.saveArtifact(name, message.content); setSavedArtifact(path || ""); if (!path) setError("Artifact was not saved."); } catch (e) { setError(`Could not save artifact: ${String(e)}`); } };
+  const hydrateImage = useCallback(async (task: Task) => {
+    const taskId = task.id; const imageId = task.imageId; if (!imageId) return;
+    try { const imageData = await window.devAI.getImage(imageId); setChats(previous => previous.map(chat => chat.messages.some(message => message.taskId === taskId || message.taskId === task.clientTaskId) ? { ...chat, messages: chat.messages.map(message => message.taskId === taskId || message.taskId === task.clientTaskId ? { ...message, imageId, imageData } : message) } : chat)); }
+    catch (e) { setError(`Image result unavailable: ${String(e)}`); }
+  }, []);
+  useEffect(() => { tasks.filter(task => task.imageId && isDone(task.status || task.state)).forEach(task => { const exists = chats.some(chat => chat.messages.some(message => message.imageId === task.imageId && message.imageData)); if (!exists) void hydrateImage(task); }); }, [tasks, chats, hydrateImage]);
 
+  const displayMode = (value?: Mode) => value || "Auto";
   return <div className="app-shell">
-    <aside className={`sidebar ${sidebarOpen ? "" : "sidebar-hidden"}`}>
-      <div className="brand-row"><div className="brand"><div className="brand-mark"><Sparkles size={16} /></div><span>ChatLLM</span><span className="brand-ai">AI</span></div><button className="icon-button subtle" aria-label="Hide sidebar" onClick={() => setSidebarOpen(false)}><PanelLeftClose size={17}/></button></div>
-      <button className="new-chat" onClick={createChat}><Plus size={16}/><span>New chat</span><kbd>⌘ K</kbd></button>
-      {sidebarItems.includes("chats") && <button className={`nav-item ${activeView === "chats" ? "active" : ""}`} onClick={() => setActiveView("chats")}><MessageSquare size={16}/><span>Chats</span></button>}
-      {sidebarItems.includes("projects") && <button className={`nav-item ${activeView === "projects" ? "active" : ""}`} onClick={() => setActiveView("projects")}><FolderOpen size={16}/><span>Projects</span></button>}
-      {sidebarItems.includes("library") && <button className={`nav-item ${activeView === "library" ? "active" : ""}`} onClick={() => setActiveView("library")}><BookOpen size={16}/><span>Library</span></button>}
-      {sidebarItems.includes("review") && <button className={`nav-item ${activeView === "review" ? "active" : ""}`} onClick={() => setActiveView("review")}><GitPullRequest size={16}/><span>Code review</span></button>}
-      {sidebarItems.includes("mcp") && <button className={`nav-item ${activeView === "mcp" ? "active" : ""}`} onClick={() => setActiveView("mcp")}><PlugZap size={16}/><span>Plugins & MCP</span></button>}
-      {sidebarItems.includes("images") && <button className={`nav-item ${activeView === "images" ? "active" : ""}`} onClick={() => { setActiveView("chats"); setDraft("Create an image of "); textareaRef.current?.focus(); }}><ImageIcon size={16}/><span>Drawable</span></button>}
-      <button className={`nav-item ${activeView === "customize" ? "active" : ""}`} onClick={() => setActiveView("customize")}><SlidersHorizontal size={16}/><span>Customize sidebar</span></button>
-      <div className="sidebar-divider" />
-      <div className="section-label">Recent <button className="icon-button tiny"><MoreHorizontal size={16}/></button></div>
-      <div className="chat-list">{ordered.map(chat => <button key={chat.id} className={`chat-item ${chat.id === currentId && activeView === "chats" ? "selected" : ""}`} onClick={() => { setCurrentId(chat.id); setFiles([]); setActiveView("chats"); }}><MessageSquare size={15}/><span>{chat.title || "New chat"}</span><button className="chat-delete" aria-label="Delete chat" onClick={event => { event.stopPropagation(); setChats(previous => previous.filter(item => item.id !== chat.id)); if (currentId === chat.id) setCurrentId(ordered.find(item => item.id !== chat.id)?.id ?? ""); }}><Trash2 size={13}/></button></button>)}</div>
-      <div className="sidebar-spacer" />
-      <div className="local-note"><ShieldCheck size={14}/><span>Your chats stay on this device</span></div>
-      <button className="profile" onClick={() => setSettingsOpen(true)}><div className="avatar">P</div><div className="profile-info"><strong>Local workspace</strong><span>{keyReady ? "Provider connected" : "Set up an API key"}</span></div><Settings2 size={16}/></button>
+    <aside className={`sidebar ${sidebarOpen ? "" : "sidebar-closed"}`}>
+      <div className="brand-row"><div className="brand"><div className="brand-mark"><Sparkles size={17}/></div><span>Dev AI</span><span className="beta-chip">DESKTOP</span></div><button className="icon-button quiet" aria-label="Collapse sidebar" onClick={() => setSidebarOpen(false)}><Menu size={18}/></button></div>
+      <button className="new-chat" onClick={createChat}><Plus size={17}/> New conversation <kbd>⌘ N</kbd></button>
+      <div className="nav-caption">WORKSPACE</div>
+      <button className={`nav-item ${activeView === "chat" ? "active" : ""}`} onClick={() => setActiveView("chat")}><MessageSquare size={17}/> Chat</button>
+      <button className={`nav-item ${activeView === "workspace" ? "active" : ""}`} onClick={() => { setActiveView("workspace"); if (settings.workspace) void loadFiles(""); }}><FolderOpen size={17}/> Files & workspace</button>
+      <button className={`nav-item ${activeView === "mcp" ? "active" : ""}`} onClick={() => setActiveView("mcp")}><PlugZap size={17}/> MCP servers <span className="nav-count">{settings.mcpServers.length}</span></button>
+      <div className="sidebar-rule"/><div className="nav-caption recent-caption">RECENT CONVERSATIONS <button className="icon-button tiny" title="More"><MoreHorizontal size={16}/></button></div>
+      <div className="chat-list">{orderedChats.map(chat => <button key={chat.id} className={`chat-item ${chat.id === currentId && activeView === "chat" ? "selected" : ""}`} onClick={() => { setCurrentId(chat.id); setActiveView("chat"); }}><MessageSquare size={14}/><span>{chat.title}</span></button>)}</div>
+      <div className="sidebar-spacer"/>
+      <div className="sidebar-model"><div className={`status-dot ${localModel.state}`}/><div><b>Local coding model</b><span>{localModel.state === "ready" ? "Ready on this device" : localModel.state === "downloading" ? localModel.progress || "Downloading…" : localModel.state === "error" ? "Needs attention" : "Not installed yet"}</span></div><button className="icon-button tiny" onClick={() => setSettingsOpen(true)} title="Model settings"><Settings2 size={15}/></button></div>
+      <button className="profile" onClick={() => setSettingsOpen(true)}><div className="avatar"><ShieldCheck size={15}/></div><div><strong>Private by design</strong><span>{settings.gemini.hasApiKey ? "Gemini key saved by app" : "Set up Gemini access"}</span></div><ChevronRight size={15}/></button>
     </aside>
 
-    <iframe ref={drawableFrameRef} className={drawableVisible ? "drawable-active" : "drawable-worker"} title="Drawable image workflow" src="/drawable/index.html" aria-hidden={!drawableVisible} tabIndex={drawableVisible ? 0 : -1} />
     <main className="main-area">
-      <header className="topbar">{!sidebarOpen && <button className="icon-button" onClick={() => setSidebarOpen(true)}><Menu size={18}/></button>}<div className="top-title"><span>{current?.title ?? "AI workspace"}</span><ChevronDown size={14}/></div><div className="mode-switch"><button className={mode === "chat" ? "chosen" : ""} onClick={() => setMode("chat")}><MessageSquare size={13}/>ChatLLM</button><button className={mode === "dev" ? "chosen" : ""} onClick={() => setMode("dev")}><Code2 size={13}/>Dev AI</button></div><div className="top-actions"><span className="privacy-pill"><span/>Private by default</span><button className="icon-button" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings2 size={17}/></button></div></header>
-      <section className="conversation" onScroll={event => { const el = event.currentTarget; setScrolled(el.scrollHeight - el.scrollTop - el.clientHeight > 100); }}>
-        {activeView !== "chats" ? <div className="workspace-page">
-          {activeView === "projects" && <><div className="page-icon"><FolderOpen/></div><p className="eyebrow">YOUR LOCAL WORKSPACES</p><h1>Projects</h1><p className="page-copy">Choose a project folder to let Codex Dev AI inspect it. It starts read-only; editing and command execution require the separate permission toggle in the composer.</p><button className="primary-button" onClick={() => void chooseWorkspace()}><FolderOpen size={15}/> Choose coding workspace</button> <button className="secondary-button" onClick={() => void addProject()}><Plus size={15}/> Add project files</button>{devWorkspace && <div className="feature-note"><ShieldCheck size={16}/> Codex Dev AI workspace: <strong>{devWorkspace.name}</strong>. Your selection is required again when you restart the app.</div>}<div className="workspace-list">{projects.length ? projects.map(name => <div className="workspace-card" key={name}><FileCode2 size={16}/><span>{name}</span><button onClick={() => setProjects(previous => previous.filter(item => item !== name))}><X size={14}/></button></div>) : <div className="empty-card">No project files yet. Choose files to create a local project context.</div>}</div></>}
-          {activeView === "library" && <><div className="page-icon"><BookOpen/></div><p className="eyebrow">REUSABLE PROMPTS</p><h1>Library</h1><p className="page-copy">Save prompts you use often. Select one to bring it into the composer.</p><button className="primary-button" onClick={addLibraryPrompt}><Plus size={15}/> Add prompt</button><div className="workspace-list">{library.map((prompt, index) => <button className="workspace-card library-card" key={`${prompt}-${index}`} onClick={() => { setDraft(prompt); setActiveView("chats"); }}><Sparkles size={15}/><span>{prompt}</span><ArrowUp size={14}/></button>)}</div></>}
-          {activeView === "review" && <><div className="page-icon"><GitPullRequest/></div><p className="eyebrow">DEV AI WORKFLOW</p><h1>Code review</h1><p className="page-copy">Select code files and Dev AI will review the attached context for bugs, security issues, and edge cases.</p><button className="primary-button" onClick={() => void reviewFiles()}><FilePlus2 size={15}/> Choose files to review</button><div className="feature-note"><ShieldCheck size={16}/> Review results appear in a chat. Edits stay off unless you enable project-edit permission; this app does not create GitHub reviews.</div></>}
-          {activeView === "mcp" && <><div className="page-icon"><PlugZap/></div><p className="eyebrow">TOOLS AND CONNECTORS</p><h1>Plugins & MCP</h1><p className="page-copy">MCP support is the planned extension point for external tools and data sources.</p><button className="primary-button" onClick={addMcpServer}><Plus size={15}/> Add MCP server</button><div className="workspace-list">{mcpServers.length ? mcpServers.map((server, index) => <div className="workspace-card" key={`${server}-${index}`}><PlugZap size={15}/><span>{server}</span><span className="soon">saved</span></div>) : <div className="empty-card">No servers configured. Server connections and per-tool approvals are not enabled in this starter build.</div>}</div><div className="feature-note"><ShieldCheck size={16}/> MCP servers can run actions or access data. This app will require per-tool approvals before enabling execution.</div></>}
-          {activeView === "customize" && <><div className="page-icon"><SlidersHorizontal/></div><p className="eyebrow">PERSONALIZE</p><h1>Customize sidebar</h1><p className="page-copy">Choose which workspace areas appear in the navigation.</p>{[["chats","Chats"],["projects","Projects"],["library","Library"],["review","Code review"],["mcp","Plugins & MCP"],["images","Drawable"]].map(([key,label]) => <label className="workspace-card" key={key}><input type="checkbox" checked={sidebarItems.includes(key)} onChange={event => setSidebarItems(previous => event.target.checked ? [...previous,key] : previous.filter(item => item !== key))}/>{label}</label>)}</>}
-        </div> : !current?.messages.length ? <div className="welcome"><div className="welcome-icon"><Sparkles size={22}/></div><p className="eyebrow">{mode === "dev" ? "DEV AI · CODING WORKSPACE" : "YOUR PERSONAL AI WORKSPACE"}</p><h1>{mode === "dev" ? <>What are we<br/><span>building today?</span></> : <>What can I help you<br/><span>think through?</span></>}</h1><p className="welcome-sub">{mode === "dev" ? <>Choose a workspace folder to let Codex inspect your project.<br/>Gemini 2.5 Flash powers the agent.</> : <>Chat, explore ideas, and create images.<br/>Choose a model and bring your own API key.</>}</p><div className="suggestions"><button onClick={() => setDraft(mode === "dev" ? "Review these files for bugs and security issues." : "Explain a complex idea in a clear, simple way.")}><Sparkles size={15}/><span>{mode === "dev" ? "Review code" : "Explain a tricky concept"}</span><ArrowUp size={14}/></button><button onClick={() => { setMode("dev"); setDraft("Help me plan the structure of a new coding project."); }}><Code2 size={15}/><span>Plan a coding project</span><ArrowUp size={14}/></button><button onClick={() => setDraft("Create an image of ")}><ImageIcon size={15}/><span>Create an image with Drawable</span><ArrowUp size={14}/></button></div></div> : <div className="messages">{current.messages.map((message, index) => <article className={`message ${message.role}`} key={`${current.id}-${index}`}><div className="message-avatar">{message.role === "assistant" ? <div className="assistant-mark"><Sparkles size={13}/></div> : <div className="user-mark">P</div>}</div><div className="message-body"><div className="message-label">{message.role === "assistant" ? mode === "dev" ? "Dev AI" : "ChatLLM" : "You"}</div><div className="message-text">{message.content || (streamingId === current.id && index === current.messages.length - 1 ? <span className="typing"><i/><i/><i/></span> : null)}</div>{message.role === "assistant" && index === current.messages.length - 1 && devActivities[current.id] && <div className="dev-activity"><Activity size={12}/>{devActivities[current.id]}</div>}{message.imageGenerating && <div className="image-loading"><span className="typing"><i/><i/><i/></span> Creating image…</div>}{message.image && <div className="generated-image"><img src={message.image} alt="AI generated image"/><button className="save-image" onClick={() => void saveImage(message.image!)}><Download size={14}/>{savedImagePath ? "Saved to device" : "Save image"}</button></div>}{message.files?.length ? <div className="message-files">{message.files.map(name => <span key={name}><FileCode2 size={13}/>{name}</span>)}</div> : null}</div></article>)}<div ref={bottomRef}/></div>}
-        {!current?.messages.length ? <div className="welcome"><div className="welcome-icon"><Sparkles size={22}/></div><p className="eyebrow">YOUR PERSONAL AI WORKSPACE</p><h1>What can I help you<br/><span>think through?</span></h1><p className="welcome-sub">Chat, explore ideas, and work with your files.<br/>Choose a model and bring your own API key.</p><div className="suggestions"><button onClick={() => setDraft("Explain a complex idea in a clear, simple way.")}><Sparkles size={15}/><span>Explain a tricky concept</span><ArrowUp size={14}/></button><button onClick={() => setDraft("Help me plan the structure of a new coding project.")}><Code2 size={15}/><span>Plan a coding project</span><ArrowUp size={14}/></button><button onClick={() => setDraft("Help me brainstorm and improve an idea I have.")}><MessageSquare size={15}/><span>Brainstorm an idea</span><ArrowUp size={14}/></button></div></div> : <div className="messages">{current.messages.map((message, index) => <article className={`message ${message.role}`} key={`${current.id}-${index}`}><div className="message-avatar">{message.role === "assistant" ? <div className="assistant-mark"><Sparkles size={13}/></div> : <div className="user-mark">P</div>}</div><div className="message-body"><div className="message-label">{message.role === "assistant" ? "ChatLLM" : "You"}</div><div className="message-text">{message.content || (streamingId === current.id && index === current.messages.length - 1 ? <span className="typing"><i/><i/><i/></span> : null)}</div>{message.files?.length ? <div className="message-files">{message.files.map(name => <span key={name}><FileCode2 size={13}/>{name}</span>)}</div> : null}</div></article>)}<div ref={bottomRef}/></div>}
-      </section>
-      {scrolled && <button className="scroll-down" onClick={() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); setScrolled(false); }}><ArrowDown size={16}/></button>}
-      <div className="composer-wrap">
-        {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={14}/></button></div>}
-        {files.length > 0 && <div className="attachment-row">{files.map(file => <div className="attachment-chip" key={file.name}><FileCode2 size={13}/><span>{file.name}</span><button onClick={() => setFiles(previous => previous.filter(item => item.name !== file.name))}><X size={12}/></button></div>)}</div>}
-        <div className="composer">{mode === "dev" && <div className="dev-controls"><div className="dev-workspace-label"><FolderOpen size={14}/><span>{devWorkspace ? devWorkspace.name : "No coding workspace selected"}</span><button className="secondary-button" onClick={() => void chooseWorkspace()}>{devWorkspace ? "Change" : "Choose folder"}</button></div><label className="dev-write-toggle"><input type="checkbox" checked={devWritable} onChange={event => setDevWritable(event.target.checked)}/> Allow project edits and commands</label><span>When enabled, edits and commands are scoped to this selected folder. Network access is disabled.</span></div>}<textarea ref={textareaRef} rows={1} value={draft} placeholder={mode === "dev" ? "Ask Codex Dev AI about this project…" : "Message ChatLLM..."} onChange={event => { setDraft(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`; }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); } }} />
-          <div className="composer-tools"><div className="composer-left"><button className="icon-button attach-button" title="Attach files" onClick={() => void attach()}><FilePlus2 size={16}/></button><span className="tool-divider"/><div className="model-wrap"><button className="model-select" onClick={() => setShowModelMenu(value => !value)}><span className="model-orb"><Sparkles size={12}/></span><span>{mode === "dev" ? "gemini-2.5-flash" : settings.model}</span><ChevronDown size={13}/></button>{showModelMenu && mode === "chat" && <div className="model-menu">{presets.map(model => <button key={model} onClick={() => { setSettings(previous => ({ ...previous, model })); setShowModelMenu(false); }}>{model}{settings.model === model && <Check size={14}/>}</button>)}<div className="menu-separator"/><button onClick={() => { setShowModelMenu(false); setSettingsOpen(true); }}>Configure endpoint <Settings2 size={14}/></button></div>}</div><span className="endpoint-indicator"><Globe2 size={12}/>{settings.endpoint ? (() => { try { return new URL(settings.endpoint).host; } catch { return "endpoint invalid"; } })() : "set endpoint"}</span></div><div className="composer-right"><span className="enter-hint">↵ to send</span>{streamingId ? <button className="send-button stop" title="Stop generating" onClick={() => void (streamingMode === "dev" ? window.chatllm.stopDev(streamingId) : window.chatllm.stop(streamingId)).then(() => setStreamingId(""))}><Square size={14} fill="currentColor"/></button> : <button className="send-button" disabled={!draft.trim()} title="Send message" onClick={() => void send()}><ArrowUp size={17}/></button>}</div></div>
-        </div><div className="composer-foot">AI can make mistakes. Check important details before you act.</div>
-      </div>
+      <header className="topbar">{!sidebarOpen && <button className="icon-button" onClick={() => setSidebarOpen(true)}><Menu size={18}/></button>}<div className="crumb"><span>Dev AI</span><ChevronRight size={14}/><strong>{activeView === "workspace" ? "Workspace" : activeView === "mcp" ? "MCP servers" : current?.title || "New conversation"}</strong></div><div className="topbar-right"><div className="secure-pill"><span/>Local-first tools</div><button className="icon-button" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings2 size={18}/></button></div></header>
+      {error && <div className="error-banner" role="alert"><CircleHelp size={16}/><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={15}/></button></div>}
+      {activeView === "workspace" ? <section className="page-scroll"><div className="page-wrap"><div className="section-eyebrow"><FolderOpen size={14}/> LOCAL PROJECT</div><h1>Your workspace,<br/><em>under your control.</em></h1><p className="page-intro">Choose a folder for the local coding agent. Files are read through the main process; writes always require your confirmation.</p><div className="workspace-card"><div className="workspace-card-icon"><Folder size={21}/></div><div className="workspace-card-copy"><span>ACTIVE WORKSPACE</span><strong>{settings.workspace || "No folder selected"}</strong><small>{settings.workspace ? "Local path · never uploaded by this UI" : "Select a project folder to browse local files"}</small></div><button className="outline-button" onClick={() => void selectWorkspace()}><FolderOpen size={15}/>{settings.workspace ? "Change folder" : "Choose folder"}</button></div>
+        {settings.workspace && <><div className="file-toolbar"><div><strong>Project files</strong><span>{folder || "Workspace root"}</span></div><div className="toolbar-actions"><button className="outline-button compact" disabled={!folder} onClick={() => void loadFiles(folder.includes("/") ? folder.slice(0, folder.lastIndexOf("/")) : "")}><ArrowLeft size={14}/> Parent</button><button className="icon-button" onClick={() => void loadFiles(folder)}><RefreshCw size={15}/></button></div></div><div className="file-list">{fileLoading ? <div className="empty-files"><LoaderCircle className="spin" size={20}/> Loading files…</div> : files.length ? files.map(entry => <button className="file-row" key={entry.path} onClick={() => void openFile(entry)}>{entry.directory ? <Folder size={17}/> : <FileCode2 size={17}/>}<span>{entry.name}</span>{entry.directory ? <ChevronRight size={15}/> : <span className="file-action">Read</span>}</button>) : <div className="empty-files">No files in this folder.</div>}</div></>}
+        <div className="privacy-note"><ShieldCheck size={17}/><div><strong>Read carefully. Write deliberately.</strong><span>Opening a file reads it locally. Saving modified content invokes the main process only after a clear confirmation prompt.</span></div></div>
+      </div></section> : activeView === "mcp" ? <section className="page-scroll"><div className="page-wrap"><div className="section-eyebrow"><PlugZap size={14}/> MODEL CONTEXT PROTOCOL</div><h1>Connect useful tools.<br/><em>Keep the keys.</em></h1><p className="page-intro">Configure MCP servers using stdio. Connections and tool permissions are brokered in the main process; each tool action must be explicitly approved there.</p><button className="primary-button" onClick={() => setSettingsOpen(true)}><Settings2 size={15}/> Configure servers</button><div className="server-list">{settings.mcpServers.length ? settings.mcpServers.map(server => { const status = mcpStatuses.find(item => item.name === server.name); const connected = Boolean(status?.connected || status?.status === "connected"); return <div className="server-card" key={server.name}><div className="server-icon"><Terminal size={17}/></div><div className="server-info"><strong>{server.name}</strong><span><code>{server.command} {(server.args || []).join(" ")}</code></span><small>{status?.detail || status?.status || (connected ? "Connected" : "Not connected")}</small></div><span className={`server-state ${connected ? "online" : ""}`}><i/>{connected ? "Connected" : "Offline"}</span><button className="outline-button compact" onClick={() => void (connected ? disconnectServer(server.name) : connectServer(server))}>{connected ? "Disconnect" : "Connect"}</button></div>; }) : <div className="empty-files">No MCP servers configured. Add one in Settings.</div>}</div><div className="privacy-note coral"><ShieldCheck size={17}/><div><strong>Approval happens in the main process</strong><span>Dev AI does not auto-approve tool calls. If a server requests access, review the native approval dialog carefully.</span></div></div></div></section> : <>
+        <section className={`conversation ${current?.messages.length ? "has-messages" : ""}`}>
+          {!current?.messages.length ? <div className="welcome"><div className="welcome-symbol"><Sparkles size={23}/></div><div className="section-eyebrow">A PRIVATE DESKTOP WORKBENCH</div><h1>Make things.<br/><em>Understand what runs.</em></h1><p className="welcome-sub">Chat with Gemini, delegate code to a local agent, and create visuals with Drawable—each routed explicitly, with no silent fallback.</p>
+            {notice && <div className="first-run"><button className="dismiss-notice" aria-label="Dismiss notice" onClick={() => setNotice(false)}><X size={15}/></button><div className="first-run-head"><ShieldCheck size={18}/><strong>Know where your work goes</strong></div><p><b>Code stays local.</b> The coding agent uses a downloadable local model; setup is several GB and inference can use substantial CPU, GPU, and RAM. It is less capable than cloud Codex. No Codex account sign-in is used.</p><p><b>General chat and voice use Gemini 2.5 Flash Lite.</b> A Gemini API key, access, and billing apply. Your key is saved by the main process.</p><p><b>Images use bundled Drawable.</b> MCP actions require explicit approval in the main process.</p></div>}
+            <div className="quick-prompts"><button onClick={() => { setMode("Chat"); setDraft("Help me think through a product idea."); textareaRef.current?.focus(); }}><span className="quick-icon cobalt"><MessageSquare size={16}/></span><span><b>Think it through</b><small>Gemini · cloud chat</small></span><ArrowUp size={15}/></button><button onClick={() => { setMode("Code"); setActiveView("workspace"); }}><span className="quick-icon teal"><Code2 size={16}/></span><span><b>Work on my code</b><small>Local model · private</small></span><ArrowUp size={15}/></button><button onClick={() => { setMode("Image"); setDraft("Create an image of "); textareaRef.current?.focus(); }}><span className="quick-icon coral"><ImageIcon size={16}/></span><span><b>Make an image</b><small>Drawable · bundled</small></span><ArrowUp size={15}/></button></div>
+          </div> : <div className="messages">{current.messages.map((message, index) => <article key={`${current.id}-${index}`} className={`message ${message.role}`}><div className={`message-avatar ${message.role}`}>{message.role === "assistant" ? <div className="assistant-mark"><Sparkles size={14}/></div> : <div className="user-mark">Y</div>}</div><div className="message-body"><div className="message-heading"><div><b>{message.role === "assistant" ? "Dev AI" : "You"}</b><span>{message.role === "assistant" ? displayMode(message.mode) : "Message"}</span></div>{message.role === "assistant" && message.content && <div className="message-actions"><button title="Speak response" onClick={() => speak(message.content)}><Volume2 size={15}/></button><button title="Save as artifact" onClick={() => void saveArtifact(message)}><Save size={15}/></button></div>}</div>{message.content ? <div className="message-content">{message.content}</div> : message.status && <div className="task-inline"><LoaderCircle size={15} className="spin"/>{message.status}</div>}{message.status && message.content && !isDone(message.status) && !isFailed(message.status) && <div className="task-inline"><Activity size={14}/>{message.status}</div>}{message.imageData && <div className="result-image"><img src={message.imageData} alt="Drawable generated image"/><button className="outline-button compact" onClick={async () => { const path = await window.devAI.saveImage(message.imageId!); if (path) setSavedArtifact(path); else setError("Could not save image."); }}><Download size={14}/>{savedArtifact ? "Saved" : "Save image"}</button></div>}{message.status === "Error" && <div className="failure-note">This request was not rerouted to another model.</div>}</div></article>)}<div ref={bottomRef}/></div>}
+        </section>
+        <div className="chat-bottom">
+          {taskDrawer && <div className="task-drawer"><div className="drawer-heading"><div><span className="drawer-kicker"><Activity size={13}/> LIVE ACTIVITY</span><strong>Tasks & progress <span className="task-count">{activeTasks.length}</span></strong></div><button className="icon-button tiny" onClick={() => setTaskDrawer(false)} aria-label="Hide task drawer"><ChevronDown size={16}/></button></div><div className="task-strip">{activeTasks.length ? activeTasks.map(task => <div className="task-card" key={task.id}><div className="task-card-mark"><LoaderCircle size={15} className="spin"/></div><div className="task-card-copy"><b>{task.mode || "Task"} task</b><span>{taskLabel(task)}</span>{task.detail && <small>{task.detail}</small>}</div><button className="cancel-task" title="Cancel task" onClick={() => void cancel(task)}><Square size={13}/></button></div>) : <div className="no-active"><Clock3 size={14}/> No active tasks <span>Task progress and events appear here.</span></div>}</div></div>}
+          {!taskDrawer && <button className="show-tasks" onClick={() => setTaskDrawer(true)}><Activity size={14}/> Show task activity{activeTasks.length > 0 && <span>{activeTasks.length}</span>}</button>}
+          <div className="composer-wrap"><div className="composer"><textarea ref={textareaRef} rows={1} value={draft} placeholder={mode === "Code" ? "Describe a coding task for the local agent…" : mode === "Image" ? "Describe what Drawable should create…" : "Ask Dev AI anything…"} onChange={event => { setDraft(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 150)}px`; }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); } }}/><div className="composer-tools"><div className="composer-left"><label className="mode-label" htmlFor="mode-select">ROUTE</label><div className="mode-select-wrap"><select id="mode-select" value={mode} onChange={event => setMode(event.target.value as Mode)}><option>Auto</option><option>Chat</option><option>Code</option><option>Image</option><option>Slides</option><option>Docs</option></select><ChevronDown size={13}/></div><span className="route-hint">{mode === "Code" ? "Local · no cloud fallback" : mode === "Image" ? "Bundled Drawable" : mode === "Chat" ? "Gemini 2.5 Flash Lite" : "Main process routes automatically"}</span></div><div className="composer-right"><button className={`mic-button ${recording ? "recording" : ""}`} title={recording ? "Stop recording" : "Record voice"} onClick={() => void recordVoice()}>{recording ? <AudioLines size={17}/> : <Mic size={17}/>}</button>{busy || activeTasks.some(task => task.conversationId === currentId) ? <button className="send-button stop" disabled={!activeTasks.some(task => task.conversationId === currentId)} onClick={() => { const related = activeTasks.filter(task => task.conversationId === currentId); if (related.length) void cancel(related[related.length - 1]); }} title="Cancel the latest active task"><Square size={13} fill="currentColor"/></button> : <button className="send-button" disabled={!draft.trim()} onClick={() => void submit()} title="Send"><ArrowUp size={18}/></button>}</div></div></div><div className="composer-foot"><ShieldCheck size={12}/>{mode === "Code" ? `Local coding · ${settings.workspace ? "workspace selected" : "choose workspace"} · model ${localModel.state}` : mode === "Image" ? "Drawable image generation · no image API key required" : "Gemini API key and billing apply to general chat and voice"}<span>Enter to send · Shift + Enter for a new line</span></div></div>
+        </div>
+      </>}
     </main>
 
-    {settingsOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}><section className="settings-modal"><header><div><div className="settings-icon"><Settings2 size={17}/></div><div><h2>Model settings</h2><p>Connect Gemini; images are drawn by the included Drawable app</p></div></div><button className="icon-button" onClick={() => setSettingsOpen(false)}><X size={18}/></button></header><div className="settings-content"><div className="settings-section-title">CHAT PROVIDER</div><label className="field-label">API endpoint <span>OpenAI-compatible</span></label><div className="input-with-icon"><Globe2 size={15}/><input value={settings.endpoint} onChange={event => setSettings(previous => ({ ...previous, endpoint: event.target.value }))} placeholder="https://generativelanguage.googleapis.com/v1beta/openai"/></div><p className="field-help">Gemini OpenAI-compatible endpoint is prefilled.</p><label className="field-label key-label">Gemini API key <span>{keyReady ? <><Check size={12}/> saved locally</> : "encrypted on this device"}</span></label><input className="settings-input" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="Paste your Gemini API key" autoComplete="new-password"/><p className="field-help">Your key is encrypted with this device’s operating-system secure storage. Gemini API usage and any charges depend on your Google AI Studio account tier and usage.</p>{!keySecure && <div className="security-note">Secure storage is unavailable. The app will not save keys on this device.</div>}<label className="field-label">Chat model name</label><input className="settings-input" value={settings.model} list="model-presets" onChange={event => setSettings(previous => ({ ...previous, model: event.target.value }))} placeholder="Exact model ID from your provider"/><datalist id="model-presets">{presets.map(model => <option key={model} value={model}/>)}</datalist><p className="field-help">Default: gemini-2.5-flash. Gemini prepares image prompts; the included Drawable app handles image generation and its drawing workflow without a separate image key.</p><label className="field-label temperature-label">Temperature <span>{settings.temperature.toFixed(1)}</span></label><input className="range-input" type="range" min="0" max="1.5" step="0.1" value={settings.temperature} onChange={event => setSettings(previous => ({ ...previous, temperature: Number(event.target.value) }))}/><div className="settings-section-title data-heading">YOUR DATA</div><div className="data-row"><ShieldCheck size={16}/><div><strong>Private by default</strong><span>Chats and library items stay on this device.</span></div></div><button className="clear-data" onClick={async () => { if (confirm("Delete all local conversations and Codex sessions from this device? This cannot be undone.")) { setChats([]); setCurrentId(""); await window.chatllm.clearDevData(); } }}><Trash2 size={15}/>Clear all conversations</button></div><footer><button className="secondary-button" onClick={() => setSettingsOpen(false)}>Close</button><button className="primary-button" onClick={async () => { try { if (apiKey.trim()) await window.chatllm.setKey(apiKey.trim()); setKeyReady(Boolean(apiKey.trim()) || keyReady); setApiKey(""); setSettingsOpen(false); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save API key."); } }}>Save settings</button></footer></section></div>}
+    {selectedFile && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedFile(null); }}><section className="file-modal"><header><div><FileCode2 size={17}/><div><strong>{selectedFile.name}</strong><span>{selectedFile.path}</span></div></div><button className="icon-button" onClick={() => setSelectedFile(null)}><X size={17}/></button></header><textarea className="file-editor" value={fileContent} onChange={event => { setFileContent(event.target.value); setFileDirty(true); }}/><footer><span>{fileDirty ? "Unsaved local changes" : "Read from selected workspace"}</span><button className="outline-button" onClick={() => setSelectedFile(null)}>Close</button><button className="primary-button" disabled={!fileDirty} onClick={() => void saveFile()}><Save size={14}/> Confirm & write</button></footer></section></div>}
+    {settingsOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}><section className="settings-modal"><header><div><div className="settings-icon"><Settings2 size={18}/></div><div><h2>Dev AI settings</h2><p>Cloud chat, local coding, and connected tools</p></div></div><button className="icon-button" onClick={() => setSettingsOpen(false)}><X size={18}/></button></header><div className="settings-content">
+      <div className="settings-block"><div className="block-title"><MessageSquare size={15}/> GEMINI CHAT & VOICE</div><div className="fixed-model"><span className="model-badge"><Sparkles size={14}/></span><div><strong>Gemini 2.5 Flash Lite</strong><span>Fixed general chat model</span></div><span className={`key-status ${settings.gemini.hasApiKey ? "ok" : "missing"}`}><i/>{settings.gemini.hasApiKey ? "Key saved" : "Key needed"}</span></div><label className="field-label">Gemini API key <span>Only sent to the main process on Save</span></label><input className="settings-input" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder={settings.gemini.hasApiKey ? "Saved securely · enter to replace" : "Paste Gemini API key"} autoComplete="new-password"/><p className="field-help">The main process stores your key. Gemini access and billing apply to chat and voice transcription. The key is never saved in renderer localStorage.</p>{settings.gemini.hasApiKey && <button className="text-button danger" onClick={async () => { try { await window.devAI.clearGeminiKey(); const next = await window.devAI.getSettings(); setSettings(next); setApiKey(""); } catch (e) { setError(`Could not clear Gemini key: ${String(e)}`); } }}><Trash2 size={13}/> Remove saved key</button>}</div>
+      <div className="settings-block"><div className="block-title"><Code2 size={15}/> LOCAL CODING AGENT</div><div className="local-model-card"><div className={`status-dot ${localModel.state}`}/><div><strong>{localModel.model || "Local coding model"}</strong><span>{localModel.state === "downloading" ? localModel.progress : localModel.detail || localModel.state}</span>{localModel.progress && localModel.state === "downloading" && <div className="download-progress"><span/></div>}</div><button className="outline-button compact" disabled={localModel.state === "downloading" || localModel.state === "starting" || localModel.state === "ready"} onClick={() => void ensureModel()}>{localModel.state === "downloading" || localModel.state === "starting" ? <LoaderCircle className="spin" size={14}/> : <Download size={14}/>} {localModel.state === "ready" ? "Ready" : "Install model"}</button></div><p className="field-help">First setup downloads several GB. Inference is local and can use significant CPU/GPU/RAM. This agent is lower capability than cloud Codex. No ChatGPT/OpenAI sign-in. Errors are shown; code is never silently sent to cloud.</p></div>
+      <div className="settings-block"><div className="block-title"><PlugZap size={15}/> MCP STDIO SERVERS</div><div className="mcp-form"><div className="form-grid"><label>Name<input className="settings-input" value={serverDraft.name} onChange={e => setServerDraft(previous => ({ ...previous, name: e.target.value }))} placeholder="filesystem"/></label><label>Command<input className="settings-input" value={serverDraft.command} onChange={e => setServerDraft(previous => ({ ...previous, command: e.target.value }))} placeholder="npx"/></label></div><label>Arguments<input className="settings-input" value={serverArgs} onChange={e => setServerArgs(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /path"/></label><label>Environment JSON<input className="settings-input" value={serverEnv} onChange={e => setServerEnv(e.target.value)} placeholder='{"TOKEN":"…"}' autoComplete="off"/></label><p className="field-help">Environment details are saved through the main process, not renderer localStorage. Review secrets before connecting.</p><button className="outline-button" onClick={() => void addServer()}><Plus size={14}/> Save server configuration</button></div>{settings.mcpServers.map(server => <div className="saved-server" key={server.name}><Terminal size={14}/><span><b>{server.name}</b><small>{server.command} {(server.args || []).join(" ")}</small></span><button className="text-button" onClick={async () => { const next = await window.devAI.saveSettings({ mcpServers: settings.mcpServers.filter(item => item.name !== server.name) }); setSettings(next); }}>Remove</button></div>)}<p className="field-help">Tool requests require explicit approval in a dialog presented by the main process.</p></div>
+      <div className="settings-block workspace-setting"><div className="block-title"><FolderOpen size={15}/> CODE WORKSPACE</div><span className="workspace-path">{settings.workspace || "No workspace selected"}</span><button className="outline-button compact" onClick={() => void selectWorkspace()}><FolderOpen size={14}/> Choose folder</button></div>
+      <div className="settings-block"><div className="block-title"><ShieldCheck size={15}/> PRIVACY & LOCAL DATA</div><p className="field-help">Conversation text is kept locally. Generated image data is intentionally excluded from localStorage. Voice audio is sent only for Gemini transcription. Workspace access and writes are mediated by the main process.</p><button className="text-button danger" onClick={() => { if (window.confirm("Delete all locally saved conversations from this device?")) { setChats([]); setCurrentId(""); } }}><Trash2 size={14}/> Clear local conversations</button></div>
+      </div><footer><button className="outline-button" onClick={() => setSettingsOpen(false)}>Close</button><button className="primary-button" disabled={savingSettings} onClick={() => void saveSettings()}>{savingSettings ? <LoaderCircle className="spin" size={14}/> : <Check size={14}/>} Save settings</button></footer></section></div>}
   </div>;
 }

@@ -1,59 +1,50 @@
-# ChatLLM AI
+# Dev AI desktop app
 
-A local-first desktop app with **ChatLLM** for everyday chat and **Dev AI** for coding work. The existing Electron/React interface is preserved; Dev AI runs the Codex CLI built from the user-supplied Apache-2.0 source in `vendor/codex-main`.
+Dev AI is a Windows desktop MVP with three separate routes: Gemini 2.5 Flash Lite for general chat and voice transcription, a local coding agent built from the vendored Codex CLI source, and image generation through the supplied Drawable project. Coding inference runs on this computer after the local model is downloaded. The coding path does not use OpenAI inference servers, a Codex API key, or ChatGPT sign-in.
 
-## What is included
+## What the app does
 
-- Streaming chat through an OpenAI-compatible chat-completions endpoint.
-- Gemini 2.5 Flash as the default chat model, with other Gemini model IDs available.
-- A one-click ChatLLM / Dev AI mode switch.
-- Local conversation history, prompt Library, selected-file context, and a Code review prompt flow.
-- An image flow that asks Gemini to clarify the prompt, submits it to the included Drawable app, and returns Drawable’s completed drawing to the chat for saving.
-- Codex-backed Dev AI with a user-selected project folder, read-only default, and a separate opt-in switch for workspace edits/commands.
-- Projects, a sidebar customizer, and an MCP/Plugins setup screen.
-- Encrypted local API-key storage using Electron `safeStorage`.
-- A local loopback adapter translating Codex Responses requests to Gemini’s OpenAI-compatible Chat Completions endpoint, using the existing Gemini API key.
-- A build-only GitHub Actions workflow that compiles Codex and packages Windows, macOS, and Linux installers. It does not publish or upload installers.
+| Route | What happens |
+| --- | --- |
+| Chat and voice | Gemini 2.5 Flash Lite handles general chat and audio transcription. Spoken replies use the operating system's available speech voices. |
+| Code | The Codex CLI source runs with Ollama and a local Qwen coding model. It works in the selected workspace and reports task progress. |
+| Images | The bundled Drawable application receives image prompts in the background and returns a PNG to Dev AI. |
+| MCP | Configured stdio servers can expose tools to Gemini. The app asks for approval in a native dialog before every tool call. |
 
-## API keys
+The app also includes local conversation history, a workspace file browser, a confirmation dialog for edits made through that browser, task cancellation, and Markdown/text artifact saving. The local coding agent has workspace-write access, so review the project after it works. The browser's file-save confirmation does not gate changes made by the coding agent.
 
-Open the gear button in the app, then **Settings**:
+## Windows installer
 
-1. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey). The default OpenAI-compatible endpoint is `https://generativelanguage.googleapis.com/v1beta/openai` and the model is `gemini-2.5-flash`.
-2. Select **Save settings**. The Gemini API key is encrypted in the app’s local user-data folder. ChatLLM does not request or store a separate image-service key.
+The target is Windows x64. The GitHub Actions workflow is manual-only. It does not run on pushes or tags. To build an installer, open the repository's **Actions** tab, choose **Build Dev AI for Windows**, select `main`, and start **Run workflow**. The run uploads an NSIS installer and a source archive as artifacts for 14 days.
 
-Gemini API usage and any charges depend on your Google AI Studio account tier and usage. Check Google AI Studio for current pricing, quotas, and your account’s consumption. Drawable’s included source retains its own image-creation and drawing workflow; do not add a separate image API key in ChatLLM.
+The workflow has not yet been run, so an installer has not been validated. Its hosted build runner installs Node.js, Rust, and Python to build the app. Users do not need to install those languages to run the packaged app's built-in features. The installer bundles Ollama, Codex's Windows helper executables, and Drawable's Python/ML runtime. It is large.
 
-## Image creation
+The coding and image models are separate downloads. The first code task downloads `qwen2.5-coder:7b-instruct-q4_K_M` from Ollama, about 4.7 GB. The first image task downloads Drawable's [`stabilityai/sd-turbo` weights](https://huggingface.co/stabilityai/sd-turbo), about 5 GB. These downloads need internet access and several GB of free disk space. The packaged Drawable runtime uses CPU-only PyTorch, so image generation can be slow. Review the model card and its terms before use. The Ollama runtime can use supported local hardware, but speed depends on the computer's RAM, GPU, drivers, and cooling.
 
-Ask for a picture in a chat, such as “Draw a red panda reading under a tree.” Gemini may turn the request into a clearer prompt; ChatLLM then automatically submits it to the included Drawable web app. Drawable runs its existing image creation, outline, and coloring workflow, then returns its finished canvas to the chat. Choose **Save image** to select where the PNG is written.
+## First-run setup
 
-Drawable’s own source retains its image creation, animated outline, coloring, and save workflow. ChatLLM does not choose a separate image generation service.
+1. Install and open the Windows app.
+2. For chat or voice input, open Settings and save a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey). The model is fixed to `gemini-2.5-flash-lite`; the app does not silently switch models. Google account access, quotas, and any applicable billing apply.
+3. For code, choose a workspace folder. The first code request starts Ollama and downloads the local Qwen model. No Codex sign-in or API key is needed.
+4. For images, describe the image in Image mode or ask for one in Auto mode. Drawable downloads its image model the first time it is used.
+5. Configure optional MCP stdio servers in Settings. Review each command, argument, environment value, and approval dialog. A custom server may require its own runtime or packages.
 
-## Desktop build
+## Data handling
 
-Requirements: Node.js 22 or newer, npm, and the stable Rust toolchain with Cargo.
+Electron `safeStorage` encrypts the Gemini API key and MCP environment settings on this device. If secure storage is unavailable, the app refuses to save those values. Conversation text is stored in the local Electron browser profile. Generated image data is kept in the app's user-data folder and is not embedded in conversation storage.
 
-```bash
-npm install
-npm run dist
-```
+Gemini receives chat context and voice recordings submitted for transcription. The app records audio in memory and does not write the recording to a file. Coding prompts and project work are handled by the local model after download. The local model runtime binds to loopback and has cloud features disabled. The Codex workspace sandbox has network access disabled. A custom MCP server is a separate program and can have its own access to files or networks; approve calls only when you trust the server and arguments.
 
-`npm run dist` first builds the Codex CLI from `vendor/codex-main/codex-rs`, then builds and packages the Electron app. Installers are written to `release/`. Use `npm run test:devai` for the local protocol-adapter tests and `npm run build:app` to build only the application assets. `npm run dev` starts the development app on your machine; Codex must be built first for Dev AI to run.
+## Limits
 
-The GitHub Actions workflow builds installers only when manually dispatched or when a `v*` tag is pushed. It has no release or artifact upload step. Nothing is uploaded by this local project workflow.
+The 7B local coding model is less capable than hosted Codex models. It uses a 32K context window and can be slow or unsuitable for large projects, depending on the computer. Codex can edit files and run commands inside the selected workspace without asking for approval on every operation. Inspect its changes before relying on them.
 
-## Current limits
+MCP currently supports configured stdio servers. Gemini can request their tools, and each request requires a native approval. The Codex agent does not automatically receive these configured MCP tools. Custom MCP server setup and dependencies remain the user's responsibility.
 
-- Dev AI's Gemini adapter currently translates text and function-tool calls; Codex Responses features outside that supported surface are not guaranteed to work. The bridge uses the configured Google Gemini endpoint, binds only to loopback, and passes a short-lived local token to Codex. The Gemini key stays in Electron `safeStorage` and is used only by the main process.
-- Dev AI can access only the project folder selected for the current app session. It starts read-only. Enabling the edit/command toggle allows Codex to change files and run commands inside that folder; network access is disabled. Review changes in your own tools. Clear conversations also deletes this app's Codex sessions.
-- Upstream Codex documents Windows use through WSL2. The workflow builds a native Windows binary, but Windows agent behavior still needs validation in a Windows/WSL2 environment before it can be called fully supported.
-- The Gemini adapter was validated with local mocked responses in this environment; no user's Gemini key is available here, so a live Gemini end-to-end call has not been tested.
-- The MCP screen stores server labels/URLs locally as a design scaffold. MCP tool discovery, authentication, and per-tool approval are not enabled yet.
-- Projects also retain the existing selected-file context workflow for ordinary chat and code review.
-- `Drawable.exe` is not launched or reverse-engineered. ChatLLM embeds the included source under `public/drawable` and connects to its own image-generation and drawing flow. The actual image-generation implementation and its internet availability are determined by that included Drawable source.
-- Image previews are not embedded in local conversation storage to avoid filling browser storage. Save the PNG if you want to keep it across app restarts.
+Slides and Docs modes draft text and outlines that can be saved as Markdown or text. They do not create native PowerPoint or Word files. Dev AI does not publish apps or provide the full feature set of hosted Codex, Claude Code, or Manus. Voice transcription uses Gemini; spoken replies depend on speech voices available on the computer.
 
-## Attribution and design
+Cancelling a code task stops its Codex process. Cancelling an image task stops Dev AI from tracking the result, but Drawable may continue its current generation until it finishes. Closing Dev AI stops its bundled Drawable process.
 
-The supplied Codex source is included at `vendor/codex-main`; its Apache-2.0 `LICENSE`, `NOTICE`, license guidance, and `third_party` materials are retained in the source tree and packaged under the installer's `resources/licenses/codex/` directory. The product is named ChatLLM AI, not Codex.
+## Source and licenses
+
+The Codex CLI source is vendored under `vendor/codex-main` with its Apache-2.0 license and notices. Drawable's supplied source is under `third_party/drawable` with its GPL-3.0 license. The workflow stages the Ollama runtime's MIT license, the Qwen model's Apache-2.0 license, and a generated license inventory for Drawable's Python dependencies. Installed notices are placed under `resources/licenses`.
