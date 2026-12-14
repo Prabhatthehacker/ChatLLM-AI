@@ -27,6 +27,16 @@ jobs:
           cache: pip
           cache-dependency-path: third_party/drawable/requirements.txt
 
+      - name: Enable long paths for Cargo Git checkouts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = Join-Path $env:RUNNER_TEMP 'c'
+          New-Item -ItemType Directory -Force -Path $cargoHome | Out-Null
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+          "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> $env:GITHUB_ENV
+          git config --global core.longpaths true
+
       - name: Set up Rust for the vendored Codex build
         uses: dtolnay/rust-toolchain@stable
 
