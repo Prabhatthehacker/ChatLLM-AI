@@ -2,7 +2,7 @@
   "name": "dev-ai-desktop",
   "version": "0.2.0",
   "private": true,
-  "description": "A Windows desktop AI workspace with Gemini chat, local coding, and Drawable images.",
+  "description": "Galaxy AI for Windows desktop with Gemini chat, local Dev AI coding, and Drawable images.",
   "author": { "name": "Prabhatthehacker", "email": "272721023+Prabhatthehacker@users.noreply.github.com" },
   "main": "electron/main.cjs",
   "type": "module",
@@ -36,11 +36,12 @@
   },
   "build": {
     "appId": "com.prabhatthehacker.devai",
-    "productName": "Dev AI",
+    "productName": "Galaxy AI",
     "directories": { "output": "release" },
     "artifactName": "${productName}-${version}-${arch}.${ext}",
     "files": ["dist/**/*", "electron/**/*.cjs", "package.json"],
     "extraResources": [
+      { "from": "public/ChatLLM.ico", "to": "ChatLLM.ico" },
       { "from": "build-resources/codex", "to": "codex" },
       { "from": "build-resources/ollama", "to": "ollama" },
       { "from": "build-resources/drawable", "to": "drawable" },
@@ -53,7 +54,7 @@
       { "from": "build-resources/ollama/LICENSE", "to": "licenses/ollama/LICENSE" },
       { "from": "build-resources/ollama/QWEN-LICENSE", "to": "licenses/models/Qwen-Qwen2.5-Coder/LICENSE" }
     ],
-    "win": { "target": ["nsis"] },
+    "win": { "icon": "public/ChatLLM.ico", "target": ["nsis"] },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true }
   }
 }

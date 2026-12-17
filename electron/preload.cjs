@@ -10,7 +10,6 @@ contextBridge.exposeInMainWorld('devAI', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: settings => ipcRenderer.invoke('settings:save', settings),
   clearGeminiKey: () => ipcRenderer.invoke('settings:clear-gemini-key'),
-  transcribeVoice: payload => ipcRenderer.invoke('voice:transcribe', payload),
   chooseWorkspace: () => ipcRenderer.invoke('workspace:choose'),
   listFiles: folder => ipcRenderer.invoke('workspace:list', folder),
   readFile: file => ipcRenderer.invoke('workspace:read', file),

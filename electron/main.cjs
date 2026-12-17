@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require('electron');
 const path = require('node:path');
 const net = require('node:net');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -26,8 +27,20 @@ let localPullChild = null;
 const taskProcesses = new Map();
 const cancelledTasks = new Set();
 const MAX_TASKS = 150;
+const GEMINI_MODEL = 'gemini-3.6-flash';
+function hasExistingProfileData(folder) {
+  return ['settings.json', 'Local Storage', 'IndexedDB', 'local-coder-ready.json', 'local-models', 'generated-images'].some(name => fsSync.existsSync(path.join(folder, name)));
+}
+const currentUserDataPath = app.getPath('userData');
+const appDataPath = app.getPath('appData');
+const legacyUserDataPath = [path.join(appDataPath, 'Dev AI'), path.join(appDataPath, 'dev-ai-desktop')].find(folder => path.resolve(folder).toLowerCase() !== path.resolve(currentUserDataPath).toLowerCase() && hasExistingProfileData(folder));
+if (legacyUserDataPath && !hasExistingProfileData(currentUserDataPath)) {
+  // Keep the old profile (including Chromium localStorage, API settings, and downloaded models) after the product rename.
+  app.setPath('userData', legacyUserDataPath);
+  app.setPath('sessionData', legacyUserDataPath);
+}
 const defaults = {
-  gemini: { model: 'gemini-2.5-flash-lite', hasApiKey: false },
+  gemini: { model: GEMINI_MODEL, hasApiKey: false },
   workspace: '', mcpServers: [], recentFiles: []
 };
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
@@ -79,7 +92,7 @@ async function ensureOllamaServer() {
   if (ollamaReadyPromise) return ollamaReadyPromise;
   ollamaReadyPromise = (async () => {
     const executable = getOllamaExecutable();
-    await fs.access(executable).catch(() => { throw new Error('The bundled local model runtime is missing. Install the latest Dev AI Windows build.'); });
+    await fs.access(executable).catch(() => { throw new Error('The bundled local model runtime is missing. Install the latest Galaxy AI Windows build.'); });
     ollamaPort = await reserveLoopbackPort();
     const modelDirectory = path.join(app.getPath('userData'), 'local-models');
     await fs.mkdir(modelDirectory, { recursive: true });
@@ -194,7 +207,7 @@ async function getStoredMcpServers(raw = null) {
 async function getSettings() {
   const raw = await readStoredSettings();
   const hasApiKey = Boolean(raw.gemini?.apiKeyEncrypted || raw.provider?.apiKeyEncrypted);
-  const gemini = { ...defaults.gemini, ...(raw.gemini || {}), apiKey: '', hasApiKey };
+  const gemini = { ...defaults.gemini, ...(raw.gemini || {}), model: GEMINI_MODEL, apiKey: '', hasApiKey };
   delete gemini.apiKeyEncrypted;
   const mcpServers = await getStoredMcpServers(raw);
   const result = {
@@ -219,8 +232,8 @@ async function saveSettings(value = {}) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure local storage is unavailable; the Gemini key was not saved.');
     encrypted = safeStorage.encryptString(suppliedKey).toString('base64');
   }
-  const next = { ...current, ...value, gemini: { ...current.gemini, ...incomingGemini, model: 'gemini-2.5-flash-lite', apiKey: '', hasApiKey: Boolean(encrypted) } };
-  const stored = { ...raw, ...next, gemini: { model: 'gemini-2.5-flash-lite' } };
+  const next = { ...current, ...value, gemini: { ...current.gemini, ...incomingGemini, model: GEMINI_MODEL, apiKey: '', hasApiKey: Boolean(encrypted) } };
+  const stored = { ...raw, ...next, gemini: { model: GEMINI_MODEL } };
   delete stored.apiKey;
   const mcpServers = Array.isArray(next.mcpServers) ? next.mcpServers : [];
   const existingMcpServers = await getStoredMcpServers(raw);
@@ -330,7 +343,8 @@ async function callMcpTool(serverName, toolName, args, taskId = '') {
   return item.client.callTool({ name: toolName, arguments: args || {} });
 }
 function createWindow() {
-  win = new BrowserWindow({ width: 1440, height: 940, minWidth: 960, minHeight: 680, backgroundColor: '#101112', title: 'Dev AI', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  const iconPath = app.isPackaged ? path.join(process.resourcesPath, 'ChatLLM.ico') : path.resolve(__dirname, '../public/ChatLLM.ico');
+  win = new BrowserWindow({ width: 1440, height: 940, minWidth: 960, minHeight: 680, backgroundColor: '#101112', title: 'Galaxy AI', icon: iconPath, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL); else win.loadFile(path.join(__dirname, '../dist/index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (url.startsWith('https:')) shell.openExternal(url); return { action: 'deny' }; });
 }
@@ -372,29 +386,6 @@ function classify(prompt, mode) {
 ipcMain.handle('settings:get', getSettings);
 ipcMain.handle('settings:save', (_e, value) => saveSettings(value));
 ipcMain.handle('settings:clear-gemini-key', clearGeminiKey);
-ipcMain.handle('voice:transcribe', async (_e, payload) => {
-  const key = await getGeminiKey();
-  if (!key) throw new Error('Add your Gemini API key in Settings before using voice input.');
-  const mimeType = String(payload?.mimeType || 'audio/webm').trim().toLowerCase();
-  const audioBase64 = String(payload?.audioBase64 || '');
-  if (!/^audio\/(webm|wav|mp4|mpeg|ogg)(;[^,]{1,80})?$/.test(mimeType)) throw new Error('This microphone recording format is not supported. Try recording again.');
-  if (!audioBase64 || audioBase64.length > 16 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64)) throw new Error('The recording is empty or too large. Keep voice messages under 30 seconds.');
-  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({ contents: [{ role: 'user', parts: [
-      { text: 'Transcribe the spoken words in this audio verbatim. Return only the transcript, with no introduction, labels, or commentary.' },
-      { inlineData: { mimeType, data: audioBase64 } }
-    ] }], generationConfig: { temperature: 0, maxOutputTokens: 1200 } }),
-    signal: AbortSignal.timeout(120000)
-  });
-  const raw = await response.text();
-  let data;
-  try { data = JSON.parse(raw); } catch { throw new Error(`Gemini returned an unreadable voice response (${response.status}).`); }
-  if (!response.ok) throw new Error(`Gemini 2.5 Flash Lite transcription failed (${response.status}): ${String(data.error?.message || raw).slice(0, 700)}`);
-  const transcript = (data.candidates?.[0]?.content?.parts || []).filter(part => typeof part.text === 'string').map(part => part.text).join('').trim();
-  if (!transcript) throw new Error('Gemini 2.5 Flash Lite returned no transcript. Check model access and try again.');
-  return { transcript };
-});
 ipcMain.handle('workspace:choose', async () => {
   const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
   if (result.canceled || !result.filePaths[0]) return null;
@@ -517,15 +508,15 @@ async function runGeminiTask(input) {
   taskControllers.set(task.id, controller);
   try {
     const key = await getGeminiKey();
-    if (!key) throw new Error('Add your Gemini API key in Settings to use general chat. Dev AI does not require a separate API key.');
-    noteTask(task, 'Sending to Gemini 2.5 Flash Lite…', 'running');
+    if (!key) throw new Error('Add your Gemini API key in Settings to use Galaxy AI. Dev AI local coding does not require a Gemini API key.');
+    noteTask(task, 'Sending to Gemini 3.6 Flash…', 'running');
     const prior = Array.isArray(input.messages) ? input.messages : [];
     const history = prior.filter(m => ['user','assistant'].includes(m.role) && typeof m.content === 'string').slice(-24).map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content.slice(0, 12000) }] }));
     const modeGuidance = input.mode === 'Slides' ? 'Create a useful slide-deck outline with a title, audience, and slide-by-slide titles, key points, and suggested visuals. Do not claim to create a native PowerPoint file.\n\n'
       : input.mode === 'Docs' ? 'Draft a well-structured document in Markdown, with an appropriate title, sections, and a concise conclusion.\n\n' : '';
     history.push({ role: 'user', parts: [{ text: `${modeGuidance}${input.prompt.slice(0, 12000)}` }] });
-    const system = 'You are Dev AI, a helpful general-purpose assistant. Coding tasks are routed to Codex; do not access local files or execute commands yourself. Connected MCP tools may be used when useful, but every call requires explicit user approval. Be clear, accurate, and honest about limitations. Format useful outputs in Markdown. Dev AI is an MVP: it can draft text and plans, but does not create native PowerPoint files or publish applications by itself.';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent`;
+    const system = 'You are Galaxy AI, the general-purpose assistant in Galaxy AI mode. Coding tasks are routed to Dev AI’s separate local coding mode; do not access local files or execute commands yourself. Connected MCP tools may be used when useful, but every call requires explicit user approval. Be clear, accurate, and honest about limitations. Format useful outputs in Markdown. Slides and Docs requests produce drafts rather than native office files; do not claim to publish applications.';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
     const { declarations, targets } = geminiMcpTools();
     let answer = '';
     for (let round = 0; round < 6; round++) {
@@ -539,7 +530,7 @@ async function runGeminiTask(input) {
       let data; try { data = JSON.parse(raw); } catch { throw new Error(`Gemini returned an unreadable response (${response.status}).`); }
       if (!response.ok) {
         const details = data.error?.message || raw.slice(0, 500);
-        if ([400,403,404].includes(response.status)) throw new Error(`Gemini API error ${response.status}: ${details}. Check the API key, project access, and availability of gemini-2.5-flash-lite.`);
+        if ([400,403,404].includes(response.status)) throw new Error(`Gemini API error ${response.status}: ${details}. Check the API key, project access, and availability of ${GEMINI_MODEL}.`);
         throw new Error(`Gemini API error ${response.status}: ${details}`);
       }
       const parts = data.candidates?.[0]?.content?.parts || [];
@@ -754,11 +745,6 @@ async function pumpDrawableQueue() {
 
 app.whenReady().then(async () => {
   await fs.mkdir(app.getPath('userData'), { recursive: true });
-  session.defaultSession.setPermissionCheckHandler((_contents, permission) => permission === 'media');
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    const audioOnly = permission === 'media' && details?.mediaTypes?.includes('audio') && !details.mediaTypes.includes('video');
-    callback(Boolean(audioOnly));
-  });
   createWindow();
   const settings = await getSettings();
   for (const server of settings.mcpServers || []) connectSavedServer(server.name).catch(() => {});
